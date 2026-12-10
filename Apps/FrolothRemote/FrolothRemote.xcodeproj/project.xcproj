@@ -139,7 +139,7 @@
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/FrolothRemoteIOS.app", "id": "264CD604242A64BB9F9EB9BC", "type": "wrapper.application", "index": false },
-        { "path": "<PRODUCTS>/FrolothRemoteMac.app", "id": "DCFE4160B368C99E1A023AA3", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/FrolothRemote.app", "id": "DCFE4160B368C99E1A023AA3", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/FrolothRemoteNSE.appex", "id": "D12C47AC03314A1C3F765BAA", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "FrolothRemoteIOS/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
         { "path": "<PRODUCTS>/FrolothRemoteNCE.appex", "id": "E23D58BD14425B2D4E876CBB", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "FrolothRemoteIOS/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
         { "path": "<PRODUCTS>/FrolothRemoteWatch.app", "id": "B1687F251102FB617CD574A6", "type": "wrapper.application", "index": false, "target-membership": [ { "build-phase": "FrolothRemoteIOS/copy/Embed Watch Content", "header-preservation": "remove-on-copy" } ] },
@@ -150,7 +150,7 @@
     {
       "name": "FrolothRemoteMac",
       "id": "643BDE4DEA85E6C8C07DB49E",
-      "product": "Products/FrolothRemoteMac.app",
+      "product": "Products/FrolothRemote.app",
       "product-type": "application",
       "legacy-provisioning-style": "automatic",
       "legacy-team-id": "",
@@ -199,6 +199,7 @@
         ],
         "MACOSX_DEPLOYMENT_TARGET": "15.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "$(MAC_BUNDLE_IDENTIFIER)",
+        "PRODUCT_NAME": "FrolothRemote",
         "SDKROOT": "macosx",
         "SWIFT_VERSION": "6.0",
       },

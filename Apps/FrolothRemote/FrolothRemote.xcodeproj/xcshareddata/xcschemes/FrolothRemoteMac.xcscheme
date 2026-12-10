@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "643BDE4DEA85E6C8C07DB49E"
-               BuildableName = "FrolothRemoteMac.app"
+               BuildableName = "FrolothRemote.app"
                BlueprintName = "FrolothRemoteMac"
                ReferencedContainer = "container:FrolothRemote.xcodeproj">
             </BuildableReference>
@@ -33,7 +33,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "643BDE4DEA85E6C8C07DB49E"
-            BuildableName = "FrolothRemoteMac.app"
+            BuildableName = "FrolothRemote.app"
             BlueprintName = "FrolothRemoteMac"
             ReferencedContainer = "container:FrolothRemote.xcodeproj">
          </BuildableReference>
@@ -56,7 +56,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "643BDE4DEA85E6C8C07DB49E"
-            BuildableName = "FrolothRemoteMac.app"
+            BuildableName = "FrolothRemote.app"
             BlueprintName = "FrolothRemoteMac"
             ReferencedContainer = "container:FrolothRemote.xcodeproj">
          </BuildableReference>
@@ -75,7 +75,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "643BDE4DEA85E6C8C07DB49E"
-            BuildableName = "FrolothRemoteMac.app"
+            BuildableName = "FrolothRemote.app"
             BlueprintName = "FrolothRemoteMac"
             ReferencedContainer = "container:FrolothRemote.xcodeproj">
          </BuildableReference>
