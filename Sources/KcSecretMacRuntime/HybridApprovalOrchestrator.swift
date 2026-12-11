@@ -93,6 +93,33 @@ public final class HybridApprovalOrchestrator: RemoteApprovalChannel, @unchecked
         _ = arbiter.timeoutIfPending(requestID: requestID)
     }
 
+    /// CloudKit has no per-device targeting: every trusted device reads the same request record and gets the
+    /// same subscription push. The log names the devices the arbiter will accept answers from.
+    private func publish(
+        _ payload: Data,
+        requestID: UUID,
+        to devices: [DeviceKeyDescriptor],
+        via relay: any CloudKitApprovalRelayTransport
+    ) {
+        let id = requestID.uuidString
+        let targets = Self.describe(devices)
+        do {
+            try relay.publishApprovalRequest(payload, requestID: requestID)
+            Self.log.notice("Published approval request \(id, privacy: .public) to CloudKit for \(targets, privacy: .public)")
+        } catch {
+            Self.log.error("CloudKit publish failed for approval request \(id, privacy: .public) (\(targets, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func logMissingRelay(requestID: UUID, devices: [DeviceKeyDescriptor]) {
+        Self.log.error("No CloudKit relay for approval request \(requestID.uuidString, privacy: .public); only Swiftail peers can see it (\(Self.describe(devices), privacy: .public))")
+    }
+
+    private static func describe(_ devices: [DeviceKeyDescriptor]) -> String {
+        devices.map { "\($0.deviceName) [\($0.deviceID.uuidString.prefix(8))]" }
+            .joined(separator: ", ")
+    }
+
     /// Submits a CloudKit response. A responder unknown at request time is looked up in CloudKit (at most every 10 s
     /// per device): a device deleted and re-registered, or launched for the first time, publishes itself just before
     /// answering, while the local device list only catches up on the next sync. Its committed response would
@@ -162,11 +189,9 @@ public final class HybridApprovalOrchestrator: RemoteApprovalChannel, @unchecked
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let payload = try encoder.encode(envelope)
-            do {
-                try relay.publishApprovalRequest(payload, requestID: request.id)
-            } catch {
-                fputs("[kc-secret] CloudKit publishApprovalRequest failed for \(request.id.uuidString): \(error.localizedDescription)\n", stderr)
-            }
+            publish(payload, requestID: request.id, to: activeDevices, via: relay)
+        } else {
+            logMissingRelay(requestID: request.id, devices: activeDevices)
         }
         swiftailDispatcher?(envelope)
 
@@ -237,11 +262,9 @@ public final class HybridApprovalOrchestrator: RemoteApprovalChannel, @unchecked
                     let payload = try ApprovalRelayCodec.encode(ApprovalRelayEnvelope(
                         request: request, challengeNonce: nonce, dispatchedAt: request.createdAt
                     ))
-                    do {
-                        try relay.publishApprovalRequest(payload, requestID: requestID)
-                    } catch {
-                        fputs("[kc-secret] CloudKit publishApprovalRequest failed for \(requestID.uuidString): \(error.localizedDescription)\n", stderr)
-                    }
+                    publish(payload, requestID: requestID, to: devices, via: relay)
+                } else {
+                    logMissingRelay(requestID: requestID, devices: devices)
                 }
                 try Task.checkCancellation()
                 swiftailDispatcher?(HybridApprovalDispatchEnvelope(

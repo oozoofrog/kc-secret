@@ -5,6 +5,7 @@ import KcSecretCrypto
 import KcSecretProtocol
 import KcSecretStorage
 import LocalAuthentication
+import os
 import Observation
 import SwiftUI
 import UserNotifications
@@ -143,6 +144,11 @@ final class KCSecretWatchModel {
     private var hasRegisteredSubscriptions = false
     private var hasSentIdentityToCompanion = false
     private var lastDecisions: [UUID: RemoteApprovalAction] = [:]
+    private var notifiedRequestIDs: Set<UUID> = []
+    private(set) var lastPushAt: Date?
+    var pushRegistration = "확인 전"
+    private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
+    static let log = Logger(subsystem: "dev.oozoofrog.RemoteSudo", category: "watch")
 
     init() {
         let group = KeychainMasterKeyringStore.resolveAccessGroup()
@@ -192,6 +198,15 @@ final class KCSecretWatchModel {
         core.inbox.items.map(\.envelope.request.expiresAt).min()
     }
 
+    var notificationStatusText: String {
+        switch notificationStatus {
+        case .authorized, .provisional, .ephemeral: "켜짐"
+        case .denied: "꺼짐 · iPhone Watch 앱에서 허용"
+        case .notDetermined: "확인 전"
+        @unknown default: "알 수 없음"
+        }
+    }
+
     var appVersionDisplay: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.0"
         if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, !build.isEmpty {
@@ -203,6 +218,7 @@ final class KCSecretWatchModel {
     func start() async {
         async let initialSync = sync(.launch)
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        await refreshNotificationStatus()
         _ = await initialSync
     }
 
@@ -212,6 +228,10 @@ final class KCSecretWatchModel {
             hasSentIdentityToCompanion = companion.send(.registerDevice(descriptor))
         }
         if reachable { _ = companion.send(.requestSync) }
+    }
+
+    func refreshNotificationStatus() async {
+        notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
     private func registerSilentSubscriptionsIfNeeded() {
@@ -224,6 +244,7 @@ final class KCSecretWatchModel {
                 hasRegisteredSubscriptions = true
             } catch {
                 // The next sync can retry registration.
+                Self.log.error("CloudKit subscription registration failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -248,17 +269,65 @@ final class KCSecretWatchModel {
 
         let previous = core.inbox.items
         do {
-            try await core.inbox.refresh()
+            let forced = trigger == .push || trigger == .userInitiated
+            try await core.inbox.refresh(forceTrailing: forced)
+            // CloudKit can push before the new record is queryable; one late retry keeps the alert.
+            if trigger == .push, core.inbox.items.isEmpty {
+                try await Task.sleep(for: .milliseconds(1200))
+                try await core.inbox.refresh(forceTrailing: true)
+            }
             guard cloudKitSyncEnabled else { return .noData }
             return core.inbox.items == previous ? .noData : .newData
         } catch is CancellationError {
             return .noData
         } catch {
+            Self.log.error("Approval refresh (\(String(describing: trigger), privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
             if trigger == .userInitiated {
                 core.status.post(.error, "승인 요청을 불러오지 못했습니다. \(error.localizedDescription)")
             }
             return .failed
         }
+    }
+
+    /// Handles a CloudKit approval push on the Watch.
+    func handleApprovalPush(isDismissal: Bool) async -> WKBackgroundFetchResult {
+        lastPushAt = Date()
+        let result = await refreshApprovals(trigger: .push)
+        let center = UNUserNotificationCenter.current()
+        if isDismissal || (result != .failed && core.inbox.items.isEmpty) {
+            center.removeAllDeliveredNotifications()
+            Self.log.notice("Approval push: nothing pending, cleared notifications")
+            return result
+        }
+        await notifyUnseenApprovals(center: center)
+        return result
+    }
+
+    /// CloudKit sends the same alert to the iPhone and the Watch, and the system shows it on only one of them
+    /// (the iPhone whenever its screen is on). A local notification from the Watch app always stays on the
+    /// Watch, so post one for each new request whose remote alert did not land here.
+    private func notifyUnseenApprovals(center: UNUserNotificationCenter) async {
+        let delivered = await center.deliveredNotifications()
+        for item in core.inbox.items where !notifiedRequestIDs.contains(item.id) {
+            notifiedRequestIDs.insert(item.id)
+            let request = item.envelope.request
+            let since = (item.envelope.dispatchedAt ?? request.createdAt).addingTimeInterval(-5)
+            let remoteShownHere = delivered.contains {
+                $0.request.trigger is UNPushNotificationTrigger && $0.date >= since
+            }
+            Self.log.notice("Approval push for \(request.id.uuidString, privacy: .public): remote alert on Watch \(remoteShownHere, privacy: .public)")
+            guard !remoteShownHere, request.expiresAt > Date() else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = "RemoteSudo 승인 요청"
+            content.body = item.presentation.actionTitle
+            content.sound = .default
+            content.interruptionLevel = .timeSensitive
+            try? await center.add(UNNotificationRequest(
+                identifier: "approval-\(request.id.uuidString)", content: content, trigger: nil
+            ))
+        }
+        let pending = Set(core.inbox.items.map(\.id))
+        notifiedRequestIDs.formIntersection(pending)
     }
 
     func expireApprovals(at deadline: Date) async {
@@ -299,6 +368,16 @@ final class KCSecretWatchDelegate: NSObject, WKApplicationDelegate, UNUserNotifi
         WKApplication.shared().registerForRemoteNotifications()
     }
 
+    func didRegisterForRemoteNotifications(withDeviceToken deviceToken: Data) {
+        KCSecretWatchModel.log.notice("Registered for remote notifications")
+        Task { @MainActor in KCSecretWatchModel.shared?.pushRegistration = "등록됨" }
+    }
+
+    func didFailToRegisterForRemoteNotificationsWithError(_ error: Error) {
+        KCSecretWatchModel.log.error("Remote notification registration failed: \(error.localizedDescription, privacy: .public)")
+        Task { @MainActor in KCSecretWatchModel.shared?.pushRegistration = "실패 · \(error.localizedDescription)" }
+    }
+
     func didReceiveRemoteNotification(_ userInfo: [AnyHashable: Any]) async -> WKBackgroundFetchResult {
         let kind = CloudKitNotificationRouter.classify(userInfo: userInfo)
         let isDismissal = CKNotification(fromRemoteNotificationDictionary: userInfo)?.subscriptionID
@@ -308,11 +387,7 @@ final class KCSecretWatchDelegate: NSObject, WKApplicationDelegate, UNUserNotifi
             return .noData
         }
         if kind == .vaultChanged { return await model.sync(.push) }
-        let result = await model.refreshApprovals(trigger: .push)
-        if isDismissal || (result != .failed && model.core.inbox.items.isEmpty) {
-            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-        }
-        return result
+        return await model.handleApprovalPush(isDismissal: isDismissal)
     }
 
     nonisolated func userNotificationCenter(
@@ -448,13 +523,22 @@ struct KCSecretWatchApp: App {
                             systemImage: "iphone"
                         )
                         Toggle("고위험 승인 허용", isOn: $model.allowWatchHighRiskApprovals)
+                        LabeledContent("알림", value: model.notificationStatusText).font(.caption2)
+                        LabeledContent("푸시 등록", value: model.pushRegistration).font(.caption2)
+                        LabeledContent(
+                            "마지막 푸시",
+                            value: model.lastPushAt?.formatted(date: .omitted, time: .shortened) ?? "없음"
+                        ).font(.caption2)
                         Text("버전 v\(model.appVersionDisplay)").font(.caption2.monospaced())
                     }
                 }
                 .navigationTitle("RemoteSudo")
                 .task { await model.start() }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await model.sync(.foreground) } }
+                    if phase == .active {
+                        Task { await model.sync(.foreground) }
+                        Task { await model.refreshNotificationStatus() }
+                    }
                 }
                 .onChange(of: model.cloudKitSyncEnabled) { _, enabled in
                     if enabled {
