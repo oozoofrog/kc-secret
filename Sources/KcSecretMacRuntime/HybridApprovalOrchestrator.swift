@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import KcSecretCrypto
 import KcSecretDomain
 import KcSecretProtocol
@@ -44,6 +45,12 @@ public final class HybridApprovalOrchestrator: RemoteApprovalChannel, @unchecked
     public let requesterDeviceID: UUID
     public let pollInterval: TimeInterval
     public let defaultTimeoutSeconds: TimeInterval
+    /// Called when a responder missing from the request-time snapshot is found in CloudKit.
+    public let onTrustedDeviceDiscovered: (@Sendable (DeviceKeyDescriptor) -> Void)?
+    private let lookupLock = NSLock()
+    private var lastDeviceLookup: [UUID: Date] = [:]
+    private static let deviceLookupInterval: TimeInterval = 10
+    private static let log = Logger(subsystem: "dev.oozoofrog.RemoteSudo", category: "approval")
 
     private func activeCloudKitRelay() -> (any CloudKitApprovalRelayTransport)? {
         cloudKitRelayProvider?() ?? cloudKitRelay
@@ -62,8 +69,10 @@ public final class HybridApprovalOrchestrator: RemoteApprovalChannel, @unchecked
         requesterDeviceID: UUID = UUID(),
         pollInterval: TimeInterval = 0.05,
         defaultTimeoutSeconds: TimeInterval = 30,
-        cloudKitRelayProvider: (@Sendable () -> (any CloudKitApprovalRelayTransport)?)? = nil
+        cloudKitRelayProvider: (@Sendable () -> (any CloudKitApprovalRelayTransport)?)? = nil,
+        onTrustedDeviceDiscovered: (@Sendable (DeviceKeyDescriptor) -> Void)? = nil
     ) {
+        self.onTrustedDeviceDiscovered = onTrustedDeviceDiscovered
         self.arbiter = arbiter
         self.pairedDevicesProvider = pairedDevices
         self.cloudKitRelay = cloudKitRelay
@@ -82,6 +91,40 @@ public final class HybridApprovalOrchestrator: RemoteApprovalChannel, @unchecked
     /// Cancels an in-flight approval request and dismisses remote devices (e.g., when local Mac won the race).
     public func cancelPending(requestID: UUID) {
         _ = arbiter.timeoutIfPending(requestID: requestID)
+    }
+
+    /// Submits a CloudKit response. A responder unknown at request time is looked up in CloudKit (at most every 10 s
+    /// per device): a device deleted and re-registered, or launched for the first time, publishes itself just before
+    /// answering, while the local device list only catches up on the next sync. Its committed response would
+    /// otherwise block every other device (CAS) until the request times out.
+    private func submit(_ response: SignedRemoteApprovalResponse, relay: (any CloudKitApprovalRelayTransport)?) {
+        guard case let .rejectedInvalidResponse(error) = arbiter.submitRemoteResponse(response) else { return }
+        // The same committed response comes back on every poll; act and log at most every 10 s per device.
+        let now = Date()
+        let throttled = lookupLock.withLock {
+            if let last = lastDeviceLookup[response.deviceID], now.timeIntervalSince(last) < Self.deviceLookupInterval {
+                return true
+            }
+            lastDeviceLookup[response.deviceID] = now
+            return false
+        }
+        guard !throttled else { return }
+        let requestID = response.requestID.uuidString
+        guard case let .unknownDevice(deviceID)? = error as? RemoteApprovalVerificationError,
+              deviceID != requesterDeviceID,
+              let relay else {
+            Self.log.error("Rejected approval response for \(requestID, privacy: .public) from \(response.deviceID.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
+            return
+        }
+        guard let descriptor = (try? relay.fetchTrustedDevices())?.first(where: { $0.deviceID == deviceID }) else {
+            Self.log.error("Rejected approval response for \(requestID, privacy: .public) from unregistered device \(deviceID.uuidString, privacy: .public)")
+            return
+        }
+        Self.log.notice("Trusting \(descriptor.deviceName, privacy: .public) (\(deviceID.uuidString, privacy: .public)) found in CloudKit while answering \(requestID, privacy: .public)")
+        onTrustedDeviceDiscovered?(descriptor)
+        if arbiter.addTrustedDevice(descriptor, toRequest: response.requestID) {
+            _ = arbiter.submitRemoteResponse(response)
+        }
     }
 
     /// Fans out `request` to CloudKit + Swiftail and waits on `ApprovalArbiter` for the first valid terminal decision.
@@ -142,7 +185,7 @@ public final class HybridApprovalOrchestrator: RemoteApprovalChannel, @unchecked
                 let decoder = JSONDecoder()
                 decoder.dateDecodingStrategy = .iso8601
                 if let signed = try? decoder.decode(SignedRemoteApprovalResponse.self, from: respData) {
-                    _ = arbiter.submitRemoteResponse(signed)
+                    submit(signed, relay: relay)
                     if let won = arbiter.currentDecision(for: request.id) {
                         return won
                     }
@@ -218,7 +261,7 @@ public final class HybridApprovalOrchestrator: RemoteApprovalChannel, @unchecked
                     if let data = try? relay?.fetchApprovalResponse(requestID: requestID)?.data,
                        let response = try? decoder.decode(SignedRemoteApprovalResponse.self, from: data) {
                         try Task.checkCancellation()
-                        _ = arbiter.submitRemoteResponse(response)
+                        submit(response, relay: relay)
                         if let winner = arbiter.currentDecision(for: requestID) { return winner }
                     }
                     try await Task.sleep(for: .seconds(max(0.001, min(pollInterval, deadline.timeIntervalSinceNow))))

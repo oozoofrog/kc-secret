@@ -227,6 +227,7 @@ struct PhaseCV3HybridOrchestratorTests {
         let exec = MockProcessExecutor()
         let daemon = DaemonService(
             store: lockedVault,
+            auditLog: .scratch(),
             remoteChannel: orchestrator,
             screenLockDetector: StubScreenLock(locked: true),
             processExecutor: exec,
@@ -552,6 +553,141 @@ struct PhaseCV3HybridOrchestratorTests {
             return
         }
         #expect(deviceName == "Apple Watch")
+    }
+
+    @Test("Response from a device that registered after the request was sent is trusted via CloudKit lookup")
+    func lateRegisteredDeviceResponseIsAcceptedAfterCloudKitLookup() throws {
+        let relay = InMemoryCloudKitTransport()
+        let watchKey = SoftwareDeviceKeyProvider()
+        let watchID = UUID()
+        final class SeenBox: @unchecked Sendable {
+            let lock = NSLock()
+            var devices: [UUID] = []
+        }
+        let seen = SeenBox()
+        let iphone = DeviceKeyDescriptor(
+            deviceID: UUID(),
+            deviceName: "iPhone",
+            publicKeyX963: try SoftwareDeviceKeyProvider().publicKeyX963()
+        )
+        // The Mac's local list has only the iPhone; the Watch re-registered before the next sync.
+        let orchestrator = HybridApprovalOrchestrator(
+            arbiter: ApprovalArbiter(requireCanonicalDigest: true),
+            pairedDevices: { [iphone] },
+            cloudKitRelay: relay,
+            pollInterval: 0.01,
+            defaultTimeoutSeconds: 1.5,
+            onTrustedDeviceDiscovered: { device in
+                seen.lock.withLock { seen.devices.append(device.deviceID) }
+            }
+        )
+        let req = ApprovalRequest(
+            keys: ["DEPLOY_KEY"],
+            action: "run",
+            reason: "Late-registered Watch",
+            requiredAuthLevel: .standard,
+            createdAt: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 0.89),
+            timeoutSeconds: 60
+        )
+
+        DispatchQueue(label: "test.late.watch").async {
+            for _ in 0..<50 {
+                if let raw = (try? relay.fetchPendingApprovalRequests(since: nil))?.first {
+                    let dec = JSONDecoder()
+                    dec.dateDecodingStrategy = .iso8601
+                    if let env = try? dec.decode(HybridApprovalDispatchEnvelope.self, from: raw),
+                       let signed = try? SignedRemoteApprovalResponse.createWYSIWYSSigned(
+                        for: env.request,
+                        deviceID: watchID,
+                        deviceClass: .watch,
+                        action: .approve,
+                        challengeNonce: env.challengeNonce,
+                        using: watchKey
+                       ) {
+                        try? relay.publishTrustedDevice(DeviceKeyDescriptor(
+                            deviceID: watchID,
+                            deviceName: "Apple Watch",
+                            publicKeyX963: try watchKey.publicKeyX963()
+                        ))
+                        let enc = JSONEncoder()
+                        enc.dateEncodingStrategy = .iso8601
+                        _ = try? relay.commitApprovalResponseCAS(
+                            requestID: env.request.id,
+                            responseData: try enc.encode(signed),
+                            expectedChangeTag: nil
+                        )
+                        return
+                    }
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+
+        let decision = try orchestrator.requestApproval(req)
+        guard case let .approved(_, _, _, deviceName) = decision else {
+            Issue.record("Expected late-registered Watch approval, got \(decision)")
+            return
+        }
+        #expect(deviceName == "Apple Watch")
+        #expect(seen.lock.withLock { seen.devices } == [watchID])
+    }
+
+    @Test("Response from a device missing from CloudKit stays rejected")
+    func unregisteredDeviceResponseStaysRejected() throws {
+        let relay = InMemoryCloudKitTransport()
+        let strangerKey = SoftwareDeviceKeyProvider()
+        let iphone = DeviceKeyDescriptor(
+            deviceID: UUID(),
+            deviceName: "iPhone",
+            publicKeyX963: try SoftwareDeviceKeyProvider().publicKeyX963()
+        )
+        let orchestrator = HybridApprovalOrchestrator(
+            arbiter: ApprovalArbiter(requireCanonicalDigest: true),
+            pairedDevices: { [iphone] },
+            cloudKitRelay: relay,
+            pollInterval: 0.01,
+            defaultTimeoutSeconds: 0.5
+        )
+        let req = ApprovalRequest(
+            keys: ["DEPLOY_KEY"],
+            action: "run",
+            reason: "Unregistered device",
+            requiredAuthLevel: .standard,
+            createdAt: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 0.89),
+            timeoutSeconds: 60
+        )
+        DispatchQueue(label: "test.stranger").async {
+            for _ in 0..<50 {
+                if let raw = (try? relay.fetchPendingApprovalRequests(since: nil))?.first {
+                    let dec = JSONDecoder()
+                    dec.dateDecodingStrategy = .iso8601
+                    if let env = try? dec.decode(HybridApprovalDispatchEnvelope.self, from: raw),
+                       let signed = try? SignedRemoteApprovalResponse.createWYSIWYSSigned(
+                        for: env.request,
+                        deviceID: UUID(),
+                        deviceClass: .watch,
+                        action: .approve,
+                        challengeNonce: env.challengeNonce,
+                        using: strangerKey
+                       ) {
+                        let enc = JSONEncoder()
+                        enc.dateEncodingStrategy = .iso8601
+                        _ = try? relay.commitApprovalResponseCAS(
+                            requestID: env.request.id,
+                            responseData: try enc.encode(signed),
+                            expectedChangeTag: nil
+                        )
+                        return
+                    }
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+        let decision = try orchestrator.requestApproval(req)
+        guard case .timedOut = decision else {
+            Issue.record("Unregistered device must not decide the request, got \(decision)")
+            return
+        }
     }
 
     @Test("Legacy v0.1 key on unlocked Mac bypasses HPKE error 4, races local+remote, and fails clearly when screen-locked")

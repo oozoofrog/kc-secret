@@ -136,7 +136,10 @@ final class KCSecretMacAppModel: ObservableObject {
             requesterDeviceID: deviceID,
             pollInterval: 1.5,
             defaultTimeoutSeconds: 95,
-            cloudKitRelayProvider: { selector.activeTransport() }
+            cloudKitRelayProvider: { selector.activeTransport() },
+            onTrustedDeviceDiscovered: { device in
+                if device.deviceID != deviceID { deviceStore.save(device) }
+            }
         )
 
         let clipboard = AutoClearingClipboardManager(

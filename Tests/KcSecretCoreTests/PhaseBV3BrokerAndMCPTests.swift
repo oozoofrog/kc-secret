@@ -331,6 +331,7 @@ struct PhaseBV3BrokerAndMCPTests {
         let approver = CapturingInteractiveApprover(cacheEligible: true)
         let daemon = DaemonService(
             store: vault,
+            auditLog: .scratch(),
             screenLockDetector: StubScreenLock(locked: false),
             interactiveApproval: approver,
             processExecutor: MockProcessExecutor(),
@@ -381,6 +382,7 @@ struct PhaseBV3BrokerAndMCPTests {
 
         let daemon = DaemonService(
             store: vault,
+            auditLog: .scratch(),
             screenLockDetector: StubScreenLock(locked: false),
             interactiveApproval: CapturingInteractiveApprover(cacheEligible: false),
             interactiveSecretEntry: FakeSecretEntry(),
@@ -512,6 +514,7 @@ struct PhaseBV3BrokerAndMCPTests {
 
         let daemon = DaemonService(
             store: vault,
+            auditLog: .scratch(),
             screenLockDetector: StubScreenLock(locked: false),
             loginBridgeStore: bridge,
             initiallyUnlocked: true

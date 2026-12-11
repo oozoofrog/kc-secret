@@ -28,7 +28,7 @@ public final class ApprovalArbiter: @unchecked Sendable {
     private struct TrackedRequest {
         let request: ApprovalRequest
         let challengeNonce: Data
-        let pairedDevices: [UUID: DeviceKeyDescriptor]
+        var pairedDevices: [UUID: DeviceKeyDescriptor]
         let onDismiss: @Sendable ([UUID], UUID?) -> Void
         var lifecycle: RequestLifecycle
     }
@@ -65,6 +65,18 @@ public final class ApprovalArbiter: @unchecked Sendable {
             lifecycle: .pending
         )
         lock.unlock()
+    }
+
+    /// Adds a device that became trusted after the request went out (e.g. it re-registered in CloudKit).
+    /// Only pending requests accept new devices; returns false otherwise.
+    @discardableResult
+    public func addTrustedDevice(_ descriptor: DeviceKeyDescriptor, toRequest requestID: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var entry = tracked[requestID], case .pending = entry.lifecycle else { return false }
+        entry.pairedDevices[descriptor.deviceID] = descriptor
+        tracked[requestID] = entry
+        return true
     }
 
     public func submitRemoteResponse(_ response: SignedRemoteApprovalResponse) -> ApprovalArbiterSubmitResult {

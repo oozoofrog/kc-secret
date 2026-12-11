@@ -169,7 +169,7 @@ public final class DaemonService: @unchecked Sendable {
 
     public init(
         store: any SecretStore,
-        auditLog: AuditLogStore = AuditLogStore(),
+        auditLog: AuditLogStore,
         cache: SessionApprovalCache = SessionApprovalCache(),
         localAuthenticator: any LocalAuthenticator = SystemLocalAuthenticator(),
         remoteChannel: (any RemoteApprovalChannel)? = nil,
