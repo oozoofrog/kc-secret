@@ -3,7 +3,7 @@
 ## Chosen Direction: 하드웨어 금고 · 보안 실드 (`hardware-vault-shield`)
 - **Tagline**: 무광 티타늄 슬레이트 금고판 + 하단 에메랄드 열쇠 방패 배지 (에이전트 보안·Zero-Plaintext 강조)
 - **Reference Metaphor**: 아노다이즈드 티타늄 하드웨어 보안 키 + 물리 금고 방패 계측기
-- **Rationale**: 무광 티타늄-슬레이트 금고와 에메랄드 강조 톤을 기반으로 RemoteSudo 본질(원격 sudo 권한 승격·Zero-Plaintext 승인·Mac 원격 제어)에 집중한 순수 브랜드 체계를 구축합니다. (팀 아바타 제거 아이콘 3종 Round 1: `rv_90a98afa300b` 검토 대기)
+- **Rationale**: 무광 티타늄-슬레이트 금고와 에메랄드 강조 톤을 기반으로 RemoteSudo 본질(원격 sudo 권한 승격·Zero-Plaintext 승인·Mac 원격 제어)에 집중한 순수 브랜드 체계를 구축합니다. (`rv_90a98afa300b` 승인: `biometric-relay-key`, 후보 B)
 
 ## Plain-Language Dial Summary
 - **Density**: 58/100
@@ -14,7 +14,7 @@
 
 ## Owner Co-Design Notes
 - 2026-12-08 (Round 1 UI 토큰 확정, `rv_eee845d4b340`): `#1C9262` / `#3DD68C` 에메랄드 + `#0E1419` / `#EEF2F0` 티타늄-슬레이트 Apple 디자인 토큰(`hardware-vault-shield`) 확정.
-- 2026-12-11 (RemoteSudo 브랜드 개편, `rv_90a98afa300b` 검토 대기): 팀 아바타를 제거하고 RemoteSudo 고유 정체성에 집중한 아이콘 3안(`sudo-elevation-gate`, `biometric-relay-key`, `remote-root-console`)을 RemoteDebug에 제출했으며, 결정 확정 후 전 플랫폼 `.icon`/Asset Catalog에 반영합니다.
+- 2026-12-11 (`rv_90a98afa300b` 승인 — `biometric-relay-key`, 후보 B): 팀 아바타를 제거한 3안 비교 결과 기계식 티타늄 보안 키 + 에메랄드 원격 릴레이 아크(`biometric-relay-key`)가 최종 승인되어 정본 `.icon`(`Apps/RemoteSudo/Brand/RemoteSudo.icon`) 및 macOS·iOS·watchOS 에셋 카탈로그에 반영 완료.
 
 ## Explicitly Rejected Patterns
 - `흔한 보라·인디고 SaaS 그라데이션(#6366F1/#8B5CF6) 및 과한 네온 발광`

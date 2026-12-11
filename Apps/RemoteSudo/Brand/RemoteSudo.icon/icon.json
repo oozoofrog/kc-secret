@@ -1,0 +1,104 @@
+{
+  "features": [
+    "refractivity"
+  ],
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.08627,0.12549,0.15294,1.0",
+          "srgb:0.05490,0.07843,0.09804,1.0"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.03922,0.05882,0.07451,1.0",
+          "srgb:0.05490,0.07843,0.09804,1.0"
+        ]
+      }
+    },
+    {
+      "appearance": "tinted",
+      "value": "system-dark"
+    }
+  ],
+  "groups": [
+    {
+      "blur-material": 0.4,
+      "layers": [
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.23922,0.83922,0.54902,1.0"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.37647,0.86275,0.62745,1.0"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "gray:0.95,1.0"
+              }
+            }
+          ],
+          "glass": true,
+          "image-name": "b-relay-arcs.svg",
+          "name": "relay-arcs"
+        },
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.98039,0.99216,0.98431,1.0",
+                  "srgb:0.58431,0.67059,0.64706,1.0"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.91765,0.94902,0.93333,1.0"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "gray:0.65,1.0"
+              }
+            }
+          ],
+          "glass": true,
+          "image-name": "b-key-body.svg",
+          "name": "hardware-key"
+        }
+      ],
+      "lighting": "individual",
+      "name": "relay-and-key",
+      "refractivity": {
+        "depth": 0.45,
+        "enabled": true,
+        "strength": 0.35
+      },
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
