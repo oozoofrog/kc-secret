@@ -12,19 +12,76 @@ import UserNotifications
 import WatchConnectivity
 import WatchKit
 
+/// Holds the LAContext from the approval prompt until the device key signs, like the iPhone app does.
+private final class WatchAuthContextBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var context: LAContext?
+
+    func store(_ context: LAContext) {
+        let previous = lock.withLock {
+            defer { self.context = context }
+            return self.context
+        }
+        previous?.invalidate()
+    }
+
+    func consume() -> LAContext? {
+        lock.withLock {
+            defer { context = nil }
+            return context
+        }
+    }
+}
+
+/// The Secure Enclave key requires user presence, so signing without the authenticated context fails
+/// (`DeviceKeyError.signingFailed`).
+private struct WatchAuthBoundSigner: DeviceSigningKeyProvider {
+    let base: SecureEnclaveDeviceKeyProvider
+    let authBox: WatchAuthContextBox
+
+    var usesSecureEnclave: Bool { base.usesSecureEnclave }
+    func publicKeyX963() throws -> Data { try base.publicKeyX963() }
+
+    func sign(_ payload: Data) throws -> Data {
+        let context = authBox.consume()
+        defer { context?.invalidate() }
+        return try base.sign(payload, authenticationContext: context)
+    }
+}
+
 private struct WatchUserPresenceAuthenticator: UserPresenceAuthenticator {
+    let authBox: WatchAuthContextBox
+
     func authenticate(reason: String) async throws -> ApprovalAuthMethod {
         let context = LAContext()
-        defer { context.invalidate() }
         var error: NSError?
         let policy = LAPolicy.deviceOwnerAuthenticationWithWristDetection
         guard context.canEvaluatePolicy(policy, error: &error) else {
+            context.invalidate()
             if let error { throw error }
             throw WatchPresenceError.unsuccessful
         }
-        guard try await context.evaluatePolicy(policy, localizedReason: reason) else {
-            throw WatchPresenceError.unsuccessful
+        do {
+            guard try await context.evaluatePolicy(policy, localizedReason: reason) else {
+                throw WatchPresenceError.unsuccessful
+            }
+            // Authorize the device key's own access control (user presence) on the same context so the
+            // signature that follows does not need another prompt.
+            if let access = SecAccessControlCreateWithFlags(
+                kCFAllocatorDefault,
+                kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                [.userPresence, .privateKeyUsage],
+                nil
+            ) {
+                guard try await context.evaluateAccessControl(access, operation: .useKeySign, localizedReason: reason) else {
+                    throw WatchPresenceError.unsuccessful
+                }
+            }
+        } catch {
+            context.invalidate()
+            throw error
         }
+        authBox.store(context)
         return .remoteWatchDeviceKey
     }
 }
@@ -157,10 +214,12 @@ final class KCSecretWatchModel {
             .resolveDeviceID(migratingFrom: .standard, legacyKey: "kc_secret.watch.device_id")
         let keyring = KeychainMasterKeyringStore(accessGroup: group, allowLocalOSSFallback: true)
         #if targetEnvironment(simulator)
-        let signer = SecureEnclaveDeviceKeyProvider(accessGroup: group, allowSoftwareFallback: true)
+        let keyProvider = SecureEnclaveDeviceKeyProvider(accessGroup: group, allowSoftwareFallback: true)
         #else
-        let signer = SecureEnclaveDeviceKeyProvider(accessGroup: group, allowSoftwareFallback: false)
+        let keyProvider = SecureEnclaveDeviceKeyProvider(accessGroup: group, allowSoftwareFallback: false)
         #endif
+        let authBox = WatchAuthContextBox()
+        let signer = WatchAuthBoundSigner(base: keyProvider, authBox: authBox)
         let identity = DeviceIdentity(id: id, name: WKInterfaceDevice.current().name, deviceClass: .watch, signer: signer)
         let relay = CloudKitPrivateDatabaseTransport()
         let companion = WatchCompanionLink()
@@ -170,7 +229,7 @@ final class KCSecretWatchModel {
         let core = AppCore(
             vault: EncryptedVaultStore(keyringStore: keyring),
             identity: identity,
-            authenticator: WatchUserPresenceAuthenticator(),
+            authenticator: WatchUserPresenceAuthenticator(authBox: authBox),
             clipboard: WatchSecretClipboard(),
             settingsStore: WatchDeviceSettingsStore(),
             transportSelector: RelayTransportSelector(cloudKitTransport: relay),
@@ -197,6 +256,8 @@ final class KCSecretWatchModel {
     var nextApprovalExpiry: Date? {
         core.inbox.items.map(\.envelope.request.expiresAt).min()
     }
+
+    var deviceIDPrefix: String { String(identity.id.uuidString.prefix(8)) }
 
     var notificationStatusText: String {
         switch notificationStatus {
@@ -525,6 +586,7 @@ struct KCSecretWatchApp: App {
                         Toggle("고위험 승인 허용", isOn: $model.allowWatchHighRiskApprovals)
                         LabeledContent("알림", value: model.notificationStatusText).font(.caption2)
                         LabeledContent("푸시 등록", value: model.pushRegistration).font(.caption2)
+                        LabeledContent("기기 ID", value: model.deviceIDPrefix).font(.caption2.monospaced())
                         LabeledContent(
                             "마지막 푸시",
                             value: model.lastPushAt?.formatted(date: .omitted, time: .shortened) ?? "없음"

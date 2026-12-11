@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-public enum DeviceKeyError: Error, Equatable, CustomStringConvertible {
+public enum DeviceKeyError: LocalizedError, Equatable, CustomStringConvertible {
     case keyGenerationFailed(String)
     case publicKeyExportFailed
     case signingFailed(String)
@@ -20,6 +20,8 @@ public enum DeviceKeyError: Error, Equatable, CustomStringConvertible {
             return "Invalid P-256 X9.63 public key."
         }
     }
+
+    public var errorDescription: String? { description }
 }
 
 /// Abstract P-256 device signing key provider (Secure Enclave on real hardware, software CryptoKit on simulator/tests).
