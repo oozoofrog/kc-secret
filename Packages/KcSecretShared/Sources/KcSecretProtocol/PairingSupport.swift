@@ -12,6 +12,8 @@ public struct PairingInvitePayload: Codable, Equatable, Sendable {
     public let issuedAt: Date
     public let expiresAt: Date
     public let remoteEndpoint: RemoteEndpointMetadata?
+    /// TCP port of the Mac's `PairingKeyListener` for this invite; nil for invites from older Macs.
+    public let pairingPort: UInt16?
 
     public static let defaultTTL: TimeInterval = 5 * 60
 
@@ -23,7 +25,8 @@ public struct PairingInvitePayload: Codable, Equatable, Sendable {
         hostE2EEPublicKey: Data,
         issuedAt: Date = Date(),
         expiresAt: Date? = nil,
-        remoteEndpoint: RemoteEndpointMetadata? = nil
+        remoteEndpoint: RemoteEndpointMetadata? = nil,
+        pairingPort: UInt16? = nil
     ) {
         self.version = version
         self.pairingID = pairingID
@@ -33,10 +36,11 @@ public struct PairingInvitePayload: Codable, Equatable, Sendable {
         self.issuedAt = issuedAt
         self.expiresAt = expiresAt ?? issuedAt.addingTimeInterval(Self.defaultTTL)
         self.remoteEndpoint = remoteEndpoint
+        self.pairingPort = pairingPort
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, pairingID, hostDisplayName, hostDNSName, hostE2EEPublicKey, issuedAt, expiresAt, remoteEndpoint
+        case version, pairingID, hostDisplayName, hostDNSName, hostE2EEPublicKey, issuedAt, expiresAt, remoteEndpoint, pairingPort
     }
 
     public init(from decoder: any Decoder) throws {
@@ -49,6 +53,7 @@ public struct PairingInvitePayload: Codable, Equatable, Sendable {
         issuedAt = try container.decode(Date.self, forKey: .issuedAt)
         expiresAt = try container.decode(Date.self, forKey: .expiresAt)
         remoteEndpoint = try container.decodeIfPresent(RemoteEndpointMetadata.self, forKey: .remoteEndpoint)
+        pairingPort = try container.decodeIfPresent(UInt16.self, forKey: .pairingPort)
     }
 
     public func isExpired(asOf now: Date = Date()) -> Bool {

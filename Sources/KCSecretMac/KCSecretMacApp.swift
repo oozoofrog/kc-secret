@@ -73,6 +73,8 @@ final class KCSecretMacAppModel: ObservableObject {
     private let authRecorder: MacAuthMethodRecorder
     private let remoteEndpointCache: MacRemoteEndpointCache
     private var activePairingPrivateKey: Curve25519.KeyAgreement.PrivateKey?
+    private var pairingListener: PairingKeyListener?
+    private var pairingExpiryTask: Task<Void, Never>?
     private let localHostName: String
     private var dismissedPanelRequestIDs: Set<UUID> = []
     private var lastPanelRequestIDs: Set<UUID> = []
@@ -509,6 +511,9 @@ final class KCSecretMacAppModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Self.periodicCheckInterval))
                 guard !Task.isCancelled, let self else { return }
+                // Tailscale.app or Screen Sharing can change without any event this app observes;
+                // a changed endpoint triggers a sync that republishes the device descriptor.
+                await self.refreshLocalRemoteEndpoint()
                 guard self.core.settings.cloudKitSyncEnabled else { continue }
                 self.refreshRemoteRelayRequests(silent: true)
                 guard self.core.sync.phase != .syncing else { continue }
@@ -1053,18 +1058,36 @@ final class KCSecretMacAppModel: ObservableObject {
         Task { [weak self] in
             // Attach fresh endpoint metadata so the scanning device can add a one-tap remote-control Mac.
             await self?.refreshLocalRemoteEndpoint(resync: false)
-            self?.buildPairingInvite()
+            await self?.buildPairingInvite()
         }
     }
 
-    private func buildPairingInvite() {
+    /// True while the invite's key listener is open, so the scanning device can return its key automatically.
+    var isAwaitingPairingKey: Bool {
+        pairingListener != nil && pendingManualPeer == nil && activePairingInvite?.isExpired() == false
+    }
+
+    private func buildPairingInvite() async {
+        stopPairingListener()
         let dnsName = swiftailSnapshot.fqdn ?? swiftailProvider.configuration.hostname
         let keyPair = E2EEChannelCrypto.generateKeyPair()
+        let pairingID = UUID()
+
+        // Opens only for this invite; the scanning iPhone/iPad sends its P-256 key here so both screens show the code.
+        let listener = PairingKeyListener(pairingID: pairingID, privateKey: keyPair) { [weak self] submission in
+            guard let self else { return PairingKeyReceipt(accepted: false, message: "Mac 앱이 종료되었습니다.") }
+            return await self.receivePairingSubmission(submission)
+        }
+        let port = try? await listener.start()
+        if port != nil { pairingListener = listener }
+
         let invite = PairingInvitePayload(
+            pairingID: pairingID,
             hostDisplayName: localHostName,
             hostDNSName: dnsName,
             hostE2EEPublicKey: keyPair.publicKey.rawRepresentation,
-            remoteEndpoint: localRemoteEndpoint
+            remoteEndpoint: localRemoteEndpoint,
+            pairingPort: port
         )
         do {
             let link = try PairingInviteCodec.encode(invite)
@@ -1072,14 +1095,75 @@ final class KCSecretMacAppModel: ObservableObject {
             activePairingInvite = invite
             pairingLinkPreview = link
             pendingManualPeer = nil
-            // Display host pairing fingerprint until the remote device returns its public key for bilateral SAS verification.
-            pairingSASCode = "양방향 대기 (\(invite.pairingID.uuidString.prefix(4)))"
+            pairingSASCode = port == nil ? "공개 키 입력 대기" : "iPhone 스캔 대기 중"
             pairingQRImage = PairingQRCodeRenderer.render(text: link, pixelSize: 512, quietZoneModules: 4)
             didCopyPairingLink = false
-            setBanner(.success, "새 연결 QR과 초대 링크를 생성했습니다. 5분 안에 iPhone/iPad/Mac에서 스캔하세요.")
+            schedulePairingExpiry(for: invite)
+            setBanner(
+                .success,
+                port == nil
+                    ? "QR을 만들었지만 자동 전달 포트를 열지 못했습니다. iPhone 공개 키를 아래에 붙여넣으세요."
+                    : "새 연결 QR을 만들었습니다. 5분 안에 iPhone이나 iPad에서 스캔하세요."
+            )
         } catch {
+            stopPairingListener()
             setBanner(.error, "연결 초대 생성 실패: \(error.localizedDescription)")
         }
+    }
+
+    /// Called by `PairingKeyListener` with a decrypted submission. Nothing is stored until the user confirms the code.
+    private func receivePairingSubmission(_ submission: PairingKeySubmission) -> PairingKeyReceipt {
+        guard let invite = activePairingInvite, invite.pairingID == submission.pairingID, !invite.isExpired() else {
+            return PairingKeyReceipt(accepted: false, message: "초대가 만료되었습니다. Mac에서 초대를 다시 만드세요.")
+        }
+        guard pendingManualPeer == nil else {
+            return PairingKeyReceipt(accepted: false, message: "Mac이 이미 다른 기기의 코드를 확인하고 있습니다.")
+        }
+        guard submission.deviceID != localDeviceID,
+              let sas = try? invite.computeBilateralSAS(iosPublicKey: submission.publicKeyX963) else {
+            return PairingKeyReceipt(accepted: false, message: "기기 공개 키를 확인하지 못했습니다.")
+        }
+        let name = String(submission.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        let peer = PendingManualPeer(
+            deviceID: submission.deviceID,
+            deviceName: name.isEmpty ? "iPhone" : name,
+            publicKeyX963: submission.publicKeyX963,
+            formattedSASCode: PairingInviteCodec.formatSAS(sas),
+            hostDisplayName: invite.hostDisplayName
+        )
+        pendingManualPeer = peer
+        pairingListener = nil
+        setBanner(.info, "'\(peer.deviceName)'에서 공개 키를 받았습니다. 두 화면의 6자리 코드가 같은지 확인하세요.")
+        return PairingKeyReceipt(accepted: true)
+    }
+
+    private func schedulePairingExpiry(for invite: PairingInvitePayload) {
+        pairingExpiryTask?.cancel()
+        pairingExpiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(1, invite.expiresAt.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self, self.activePairingInvite == invite else { return }
+            self.pairingListener?.stop()
+            self.pairingListener = nil
+            if self.pendingManualPeer == nil { self.pairingSASCode = "만료됨 · 초대를 다시 만드세요" }
+        }
+    }
+
+    private func stopPairingListener() {
+        pairingExpiryTask?.cancel()
+        pairingExpiryTask = nil
+        pairingListener?.stop()
+        pairingListener = nil
+    }
+
+    /// Drops the invite entirely. Used when the codes did not match: whoever sent that key may still hold the QR.
+    private func discardPairingInvite() {
+        stopPairingListener()
+        activePairingInvite = nil
+        activePairingPrivateKey = nil
+        pairingLinkPreview = nil
+        pairingQRImage = nil
+        pairingSASCode = nil
+        didCopyPairingLink = false
     }
 
     /// Step 1 of manual pairing: parse and compute the 6-digit code. Nothing is persisted yet.
@@ -1120,12 +1204,18 @@ final class KCSecretMacAppModel: ObservableObject {
             deviceID: peer.deviceID, deviceName: peer.deviceName, publicKeyX963: peer.publicKeyX963
         ))
         refresh(reloadVault: false)
+        stopPairingListener()
         pairingSASCode = peer.formattedSASCode
         setBanner(.success, "'\(peer.deviceName)' 기기를 등록했습니다 (확인 코드 \(peer.formattedSASCode)).")
     }
 
     func cancelManualPeer() {
+        let hadPeer = pendingManualPeer != nil
         pendingManualPeer = nil
+        if hadPeer {
+            discardPairingInvite()
+            setBanner(.info, "코드가 달라 초대를 폐기했습니다. 필요하면 초대를 다시 만드세요.")
+        }
     }
 
     func copyPairingLink() {
@@ -1146,6 +1236,7 @@ final class KCSecretMacAppModel: ObservableObject {
         periodicSyncTask?.cancel()
         remoteUnlockTask?.cancel()
         core.proxyAuth.cancel()
+        stopPairingListener()
         approvalPanel.close()
         ipcServer.stop()
         swiftailProvider.stop()

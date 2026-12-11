@@ -660,7 +660,19 @@ struct DevicesAndSettingsTab: View {
                         if let pending = model.pendingManualPeer {
                             manualPeerConfirmation(pending)
                         } else {
-                            manualPeerEntry
+                            if model.isAwaitingPairingKey {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("iPhone에서 스캔하면 공개 키가 자동으로 전달되고 여기에 확인 코드가 나타납니다.")
+                                        .font(.caption)
+                                        .foregroundStyle(DesignTokens.Colors.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            DisclosureGroup("자동 전달이 안 될 때 · 공개 키 직접 입력") {
+                                manualPeerEntry
+                            }
+                            .font(.caption)
                         }
                     }
                 }
@@ -684,7 +696,7 @@ struct DevicesAndSettingsTab: View {
                 }
                 .disabled(peerPublicKeyB64.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            Text("공개키를 입력하면 확인 코드가 먼저 표시됩니다. 상대 기기 화면의 코드와 같을 때만 등록하세요.")
+            Text("iPhone 설정 › 기기 및 알림 정보 › 공개 키 복사로 얻은 값을 붙여넣으세요. 코드가 먼저 표시되고, 상대 기기 화면의 코드와 같을 때만 등록하세요.")
                 .font(.caption2)
                 .foregroundStyle(DesignTokens.Colors.textSecondary)
         }

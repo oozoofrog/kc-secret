@@ -1,0 +1,336 @@
+import CryptoKit
+import Foundation
+import KcSecretCrypto
+import KcSecretDomain
+#if canImport(Network) && !os(watchOS)
+import Network
+#endif
+
+/// What the scanning device sends back to the Mac during manual QR pairing.
+public struct PairingKeySubmission: Codable, Equatable, Sendable {
+    public let pairingID: UUID
+    public let deviceID: UUID
+    public let deviceName: String
+    public let publicKeyX963: Data
+
+    public init(pairingID: UUID, deviceID: UUID, deviceName: String, publicKeyX963: Data) {
+        self.pairingID = pairingID
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.publicKeyX963 = publicKeyX963
+    }
+}
+
+/// The Mac's reply. `accepted == false` means the submission was readable but refused (for example, the invite expired).
+public struct PairingKeyReceipt: Codable, Equatable, Sendable {
+    public let accepted: Bool
+    public let message: String?
+
+    public init(accepted: Bool, message: String? = nil) {
+        self.accepted = accepted
+        self.message = message
+    }
+}
+
+public enum PairingKeyExchangeError: Error, Equatable, CustomStringConvertible {
+    case pairingIDMismatch
+    case invalidPublicKey
+    case frameTooLarge
+    case malformedFrame
+    case noReachableHost
+    case refused(String?)
+    case timedOut
+
+    public var description: String {
+        switch self {
+        case .pairingIDMismatch: return "다른 초대에 대한 응답입니다."
+        case .invalidPublicKey: return "기기 공개 키 형식이 올바르지 않습니다."
+        case .frameTooLarge, .malformedFrame: return "Mac과 주고받은 데이터가 손상되었습니다."
+        case .noReachableHost: return "Mac에 연결하지 못했습니다. 같은 네트워크나 Tailscale에 연결되어 있는지 확인하세요."
+        case let .refused(message): return message ?? "Mac이 공개 키를 받지 않았습니다."
+        case .timedOut: return "Mac이 응답하지 않았습니다."
+        }
+    }
+}
+
+/// Encrypts the submission to the invite's X25519 key, so only the Mac that showed the QR can read it.
+/// Tampering in transit is caught by the 6-digit code comparison, not by this layer.
+public enum PairingKeyExchange {
+    public static let maxFrameBytes = 16 * 1024
+    private static let contextInfo = Data("remote-sudo.pairing-key-submission.v1".utf8)
+
+    private static func aad(for pairingID: UUID) -> Data {
+        Data("pairing:\(pairingID.uuidString)".utf8)
+    }
+
+    public static func seal(_ submission: PairingKeySubmission, for invite: PairingInvitePayload) throws -> Data {
+        guard submission.pairingID == invite.pairingID else { throw PairingKeyExchangeError.pairingIDMismatch }
+        let box = try E2EEChannelCrypto.sealForPeerBound(
+            plaintext: try JSONEncoder().encode(submission),
+            recipientPublicKeyData: invite.hostE2EEPublicKey,
+            contextInfo: contextInfo,
+            aad: aad(for: invite.pairingID)
+        )
+        return try JSONEncoder().encode(box)
+    }
+
+    public static func open(
+        _ data: Data,
+        pairingID: UUID,
+        privateKey: Curve25519.KeyAgreement.PrivateKey
+    ) throws -> PairingKeySubmission {
+        let box = try JSONDecoder().decode(E2EESealedBox.self, from: data)
+        let plaintext = try E2EEChannelCrypto.openFromPeerBound(
+            box,
+            recipientPrivateKey: privateKey,
+            contextInfo: contextInfo,
+            aad: aad(for: pairingID)
+        )
+        let submission = try JSONDecoder().decode(PairingKeySubmission.self, from: plaintext)
+        guard submission.pairingID == pairingID else { throw PairingKeyExchangeError.pairingIDMismatch }
+        guard (try? P256.Signing.PublicKey(x963Representation: submission.publicKeyX963)) != nil else {
+            throw PairingKeyExchangeError.invalidPublicKey
+        }
+        return submission
+    }
+
+    /// 4-byte big-endian length prefix followed by the body.
+    public static func frame(_ body: Data) throws -> Data {
+        guard body.count <= maxFrameBytes else { throw PairingKeyExchangeError.frameTooLarge }
+        var length = UInt32(body.count).bigEndian
+        return Data(bytes: &length, count: 4) + body
+    }
+
+    public static func frameLength(_ header: Data) throws -> Int {
+        guard header.count == 4 else { throw PairingKeyExchangeError.malformedFrame }
+        let length = header.reduce(0) { ($0 << 8) | Int($1) }
+        guard length > 0, length <= maxFrameBytes else { throw PairingKeyExchangeError.frameTooLarge }
+        return length
+    }
+
+    /// Hosts to try in order: Tailscale IPv4, MagicDNS, Tailscale IPv6, Bonjour name, then the invite's DNS name.
+    public static func candidateHosts(for invite: PairingInvitePayload) -> [String] {
+        var hosts: [String] = []
+        func add(_ raw: String?) {
+            guard let host = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty,
+                  !hosts.contains(where: { $0.caseInsensitiveCompare(host) == .orderedSame }) else { return }
+            hosts.append(host)
+        }
+        if let endpoint = invite.remoteEndpoint {
+            add(endpoint.preferredHost)
+            endpoint.tailscaleIPs.forEach { add($0) }
+            add(endpoint.magicDNSName)
+            add(endpoint.localHostName)
+        }
+        let dns = invite.hostDNSName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if dns.contains(".") || RemoteHostAddressClassifier.isTailscaleHost(dns) { add(dns) }
+        return hosts
+    }
+}
+
+#if canImport(Network) && !os(watchOS)
+
+/// Mac side: a one-shot TCP listener that lives only while a pairing invite is active.
+/// It accepts at most `maxConnections` connections and stops after the first accepted submission.
+public final class PairingKeyListener: @unchecked Sendable {
+    public typealias Handler = @Sendable (PairingKeySubmission) async -> PairingKeyReceipt
+
+    private let queue = DispatchQueue(label: "remote-sudo.pairing-listener")
+    private let pairingID: UUID
+    private let privateKey: Curve25519.KeyAgreement.PrivateKey
+    private let handler: Handler
+    private let maxConnections: Int
+    private var listener: NWListener?
+    private var connectionCount = 0
+    private var finished = false
+
+    public init(
+        pairingID: UUID,
+        privateKey: Curve25519.KeyAgreement.PrivateKey,
+        maxConnections: Int = 8,
+        handler: @escaping Handler
+    ) {
+        self.pairingID = pairingID
+        self.privateKey = privateKey
+        self.maxConnections = maxConnections
+        self.handler = handler
+    }
+
+    /// Starts listening on an ephemeral port and returns it once the listener is ready.
+    public func start(timeout: TimeInterval = 5) async throws -> UInt16 {
+        let listener = try NWListener(using: .tcp, on: .any)
+        self.listener = listener
+        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+        return try await withCheckedThrowingContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if let port = listener.port?.rawValue { once.resume(.success(port)) }
+                    else { once.resume(.failure(PairingKeyExchangeError.malformedFrame)) }
+                case let .failed(error):
+                    once.resume(.failure(error))
+                case .cancelled:
+                    once.resume(.failure(CancellationError()))
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeout) {
+                once.resume(.failure(PairingKeyExchangeError.timedOut))
+            }
+        }
+    }
+
+    public func stop() {
+        queue.async { [self] in
+            finished = true
+            listener?.cancel()
+            listener = nil
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        connectionCount += 1
+        guard !finished, connectionCount <= maxConnections else {
+            connection.cancel()
+            if connectionCount > maxConnections { stop() }
+            return
+        }
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 10) { connection.cancel() }
+        connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] header, _, _, error in
+            guard let self, error == nil, let header, let length = try? PairingKeyExchange.frameLength(header) else {
+                connection.cancel()
+                return
+            }
+            connection.receive(minimumIncompleteLength: length, maximumLength: length) { body, _, _, error in
+                guard error == nil, let body, body.count == length else {
+                    connection.cancel()
+                    return
+                }
+                self.handle(body, on: connection)
+            }
+        }
+    }
+
+    private func handle(_ body: Data, on connection: NWConnection) {
+        guard let submission = try? PairingKeyExchange.open(body, pairingID: pairingID, privateKey: privateKey) else {
+            // Wrong key or tampered data: close without detail.
+            connection.cancel()
+            return
+        }
+        let handler = handler
+        Task { [weak self] in
+            let receipt = await handler(submission)
+            self?.reply(receipt, on: connection)
+        }
+    }
+
+    private func reply(_ receipt: PairingKeyReceipt, on connection: NWConnection) {
+        queue.async { [self] in
+            if receipt.accepted {
+                finished = true
+                listener?.cancel()
+                listener = nil
+            }
+            guard let body = try? JSONEncoder().encode(receipt), let framed = try? PairingKeyExchange.frame(body) else {
+                connection.cancel()
+                return
+            }
+            connection.send(content: framed, completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+}
+
+/// iPhone/iPad side: delivers the sealed submission to the first reachable Mac host.
+public enum PairingKeySender {
+    /// Returns the host that accepted the key.
+    public static func deliver(
+        _ submission: PairingKeySubmission,
+        to invite: PairingInvitePayload,
+        port: UInt16,
+        perHostTimeout: TimeInterval = 4
+    ) async throws -> String {
+        let framed = try PairingKeyExchange.frame(try PairingKeyExchange.seal(submission, for: invite))
+        var lastError: Error = PairingKeyExchangeError.noReachableHost
+        for host in PairingKeyExchange.candidateHosts(for: invite) {
+            try Task.checkCancellation()
+            do {
+                let receipt = try await exchange(framed, host: host, port: port, timeout: perHostTimeout)
+                guard receipt.accepted else { throw PairingKeyExchangeError.refused(receipt.message) }
+                return host
+            } catch let error as PairingKeyExchangeError {
+                if case .refused = error { throw error }
+                lastError = error
+            } catch {
+                lastError = error
+            }
+        }
+        if lastError is PairingKeyExchangeError { throw lastError }
+        throw PairingKeyExchangeError.noReachableHost
+    }
+
+    static func exchange(_ framed: Data, host: String, port: UInt16, timeout: TimeInterval) async throws -> PairingKeyReceipt {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw PairingKeyExchangeError.noReachableHost }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        let queue = DispatchQueue(label: "remote-sudo.pairing-sender")
+        return try await withCheckedThrowingContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            let finish: @Sendable (Result<PairingKeyReceipt, Error>) -> Void = { result in
+                once.resume(result)
+                connection.cancel()
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    connection.send(content: framed, completion: .contentProcessed { error in
+                        if let error { return finish(.failure(error)) }
+                        connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { header, _, _, error in
+                            guard error == nil, let header, let length = try? PairingKeyExchange.frameLength(header) else {
+                                return finish(.failure(PairingKeyExchangeError.malformedFrame))
+                            }
+                            connection.receive(minimumIncompleteLength: length, maximumLength: length) { body, _, _, error in
+                                guard error == nil, let body,
+                                      let receipt = try? JSONDecoder().decode(PairingKeyReceipt.self, from: body) else {
+                                    return finish(.failure(PairingKeyExchangeError.malformedFrame))
+                                }
+                                finish(.success(receipt))
+                            }
+                        }
+                    })
+                case let .failed(error), let .waiting(error):
+                    finish(.failure(error))
+                case .cancelled:
+                    finish(.failure(PairingKeyExchangeError.noReachableHost))
+                default:
+                    break
+                }
+            }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeout) {
+                finish(.failure(PairingKeyExchangeError.timedOut))
+            }
+        }
+    }
+}
+
+private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+
+    init(_ continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ result: Result<T, Error>) {
+        let pending: CheckedContinuation<T, Error>? = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        pending?.resume(with: result)
+    }
+}
+
+#endif

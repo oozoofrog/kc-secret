@@ -48,6 +48,16 @@ enum IOSAppTab: Int, Hashable, CaseIterable, Identifiable {
 }
 
 /// One Mac on the `내 Mac` hub: a saved host profile, a paired device descriptor, or both.
+/// Progress of returning this device's P-256 key to the Mac after scanning its QR.
+enum PairingKeyDelivery: Equatable {
+    case idle
+    case sending
+    case delivered(host: String)
+    case failed(String)
+    /// The invite came from a Mac without the key listener (older build).
+    case unsupported
+}
+
 struct PairedMacEntry: Identifiable, Equatable {
     let id: UUID
     let profile: RemoteHostProfile?
@@ -310,6 +320,8 @@ final class KCSecretIOSAppModel {
     var pairingLinkInput = ""
     private(set) var pairingSASCode: String?
     private(set) var parsedInvite: PairingInvitePayload?
+    private(set) var pairingKeyDelivery: PairingKeyDelivery = .idle
+    @ObservationIgnored private var pairingDeliveryTask: Task<Void, Never>?
     var pairingErrorMessage: String?
     private(set) var isConfirmingPairing = false
     private(set) var pairedMacName: String?
@@ -695,15 +707,55 @@ final class KCSecretIOSAppModel {
         pairingErrorMessage = nil
         parsedInvite = nil
         pairingSASCode = nil
+        pairingDeliveryTask?.cancel()
+        pairingKeyDelivery = .idle
         do {
             let invite = try PairingInviteCodec.decode(pairingLinkInput)
             let sas = try invite.computeBilateralSAS(iosPublicKey: deviceKeyProvider.publicKeyX963())
             parsedInvite = invite
             pairingSASCode = PairingInviteCodec.formatSAS(sas)
+            sendPairingKeyToMac()
         } catch let error as PairingInviteParseError {
             pairingErrorMessage = Self.pairingMessage(for: error)
         } catch {
             pairingErrorMessage = "초대 링크를 처리하지 못했습니다. \(error.localizedDescription)"
+        }
+    }
+
+    /// Sends this device's public key to the Mac's invite listener so the Mac can show the same 6-digit code.
+    /// The key is public; the code comparison on both screens is what detects tampering.
+    func sendPairingKeyToMac() {
+        pairingDeliveryTask?.cancel()
+        guard let invite = parsedInvite else { return }
+        guard let port = invite.pairingPort else {
+            pairingKeyDelivery = .unsupported
+            return
+        }
+        let submission: PairingKeySubmission
+        do {
+            submission = PairingKeySubmission(
+                pairingID: invite.pairingID,
+                deviceID: deviceID,
+                deviceName: deviceName,
+                publicKeyX963: try deviceKeyProvider.publicKeyX963()
+            )
+        } catch {
+            pairingKeyDelivery = .failed("기기 공개 키를 읽지 못했습니다. \(error.localizedDescription)")
+            return
+        }
+        pairingKeyDelivery = .sending
+        pairingDeliveryTask = Task { [weak self] in
+            do {
+                let host = try await PairingKeySender.deliver(submission, to: invite, port: port)
+                guard let self, self.parsedInvite == invite else { return }
+                self.pairingKeyDelivery = .delivered(host: host)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.parsedInvite == invite else { return }
+                let message = (error as? PairingKeyExchangeError)?.description ?? PairingKeyExchangeError.noReachableHost.description
+                self.pairingKeyDelivery = .failed(message)
+            }
         }
     }
 
@@ -765,6 +817,9 @@ final class KCSecretIOSAppModel {
     }
 
     func clearPairingDraft() {
+        pairingDeliveryTask?.cancel()
+        pairingDeliveryTask = nil
+        pairingKeyDelivery = .idle
         pairingLinkInput = ""
         parsedInvite = nil
         pairingSASCode = nil

@@ -134,6 +134,50 @@ struct MacConnectPanel: View {
 
     // MARK: SAS
 
+    /// Tells the user whether the Mac has this device's key, i.e. whether a code can appear on the Mac at all.
+    @ViewBuilder
+    private var keyDeliveryStatus: some View {
+        switch model.pairingKeyDelivery {
+        case .idle, .sending:
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                ProgressView()
+                Text("Mac으로 이 기기의 공개 키를 보내는 중…")
+            }
+            .font(DesignTokens.Typography.footnote)
+            .foregroundStyle(DesignTokens.Colors.textSecondary)
+        case .delivered:
+            Label("Mac에 공개 키를 보냈습니다. Mac 화면에 나타난 6자리 코드와 같은지 확인하세요.", systemImage: "checkmark.circle.fill")
+                .font(DesignTokens.Typography.footnote)
+                .foregroundStyle(DesignTokens.Colors.textPrimary)
+        case let .failed(message):
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(DesignTokens.Typography.footnote)
+                    .foregroundStyle(DesignTokens.Colors.danger)
+                Button("다시 보내기", systemImage: "arrow.clockwise", action: model.sendPairingKeyToMac)
+                    .remoteSudoSecondaryAction()
+                manualKeyFallback
+            }
+        case .unsupported:
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                Text("이 Mac의 RemoteSudo는 공개 키 자동 전달을 지원하지 않습니다.")
+                    .font(DesignTokens.Typography.footnote)
+                    .foregroundStyle(DesignTokens.Colors.textSecondary)
+                manualKeyFallback
+            }
+        }
+    }
+
+    private var manualKeyFallback: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            Button("공개 키 복사", systemImage: "doc.on.doc", action: model.copyPublicKey)
+                .remoteSudoSecondaryAction()
+            Text("Mac의 ‘공개 키 직접 입력’ 칸에 붙여넣으면 Mac에도 코드가 나타납니다.")
+                .font(DesignTokens.Typography.caption)
+                .foregroundStyle(DesignTokens.Colors.textSecondary)
+        }
+    }
+
     private func sasCard(invite: PairingInvitePayload, sas: String) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
             RemoteSudoSectionHeader(title: "코드 대조")
@@ -147,9 +191,7 @@ struct MacConnectPanel: View {
                 .font(DesignTokens.Typography.callout)
             }
 
-            Text("Mac 화면에 표시된 6자리 코드와 같은지 확인하세요.")
-                .font(DesignTokens.Typography.footnote)
-                .foregroundStyle(DesignTokens.Colors.textSecondary)
+            keyDeliveryStatus
 
             Text(sas)
                 .font(DesignTokens.Typography.display.weight(.bold).monospaced())
@@ -187,6 +229,10 @@ struct MacConnectPanel: View {
             }
             .remoteSudoPrimaryAction()
             .disabled(model.isConfirmingPairing)
+
+            Text("코드가 같으면 Mac에서도 ‘코드 일치 · 기기 등록’을 누르세요. 다르면 양쪽 모두 취소하세요.")
+                .font(DesignTokens.Typography.caption)
+                .foregroundStyle(DesignTokens.Colors.textSecondary)
 
             Button(role: .cancel, action: model.clearPairingDraft) {
                 RemoteSudoActionLabel("취소", systemImage: "xmark")
