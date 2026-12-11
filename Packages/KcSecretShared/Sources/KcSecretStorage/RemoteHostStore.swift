@@ -22,11 +22,12 @@ public extension RemoteCredentialStore {
 
 /// Keychain-backed remote credential store.
 ///
-/// Writes go to `service` (`io.froloth.remote.vnc-credentials`); reads transparently fall back
-/// to the PadVNC MVP service (`dev.oozoofrog.PadVNC.credentials`). Items use
-/// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (same posture as PadVNC; never synced).
+/// Writes go to `service` (`io.remotesudo.vnc-credentials`); reads transparently fall back
+/// to `io.froloth.remote.vnc-credentials` and the PadVNC MVP service (`dev.oozoofrog.PadVNC.credentials`).
+/// Items use `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (same posture as PadVNC; never synced).
 public final class KeychainRemoteCredentialStore: RemoteCredentialStore, @unchecked Sendable {
-    public static let defaultService = "io.froloth.remote.vnc-credentials"
+    public static let defaultService = "io.remotesudo.vnc-credentials"
+    public static let legacyFrolothRemoteService = "io.froloth.remote.vnc-credentials"
     public static let legacyPadVNCService = "dev.oozoofrog.PadVNC.credentials"
 
     public let service: String
@@ -34,7 +35,10 @@ public final class KeychainRemoteCredentialStore: RemoteCredentialStore, @unchec
 
     public init(
         service: String = KeychainRemoteCredentialStore.defaultService,
-        legacyServices: [String] = [KeychainRemoteCredentialStore.legacyPadVNCService]
+        legacyServices: [String] = [
+            KeychainRemoteCredentialStore.legacyFrolothRemoteService,
+            KeychainRemoteCredentialStore.legacyPadVNCService,
+        ]
     ) {
         self.service = service
         self.legacyServices = legacyServices.filter { $0 != service }
@@ -207,7 +211,7 @@ public final class RemoteHostRegistry: @unchecked Sendable {
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
                 .appendingPathComponent("Library/Application Support", isDirectory: true)
         return base
-            .appendingPathComponent("FrolothRemote", isDirectory: true)
+            .appendingPathComponent("RemoteSudo", isDirectory: true)
             .appendingPathComponent("remote-hosts.json", isDirectory: false)
     }
 

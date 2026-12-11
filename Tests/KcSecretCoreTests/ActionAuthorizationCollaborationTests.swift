@@ -103,7 +103,7 @@ struct ActionAuthorizationCollaborationTests {
         registry: CapabilityLeaseRegistry = CapabilityLeaseRegistry(),
         peerPolicy: (@Sendable (IPCPeerContext) -> Bool)? = nil
     ) -> DaemonService {
-        let auditURL = URL(fileURLWithPath: "/Volumes/eyedisk/tmp")
+        let auditURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("kc-action-auth-\(UUID().uuidString).json")
         return DaemonService(
             store: InMemorySecretStore(),
@@ -384,12 +384,14 @@ struct ActionAuthorizationCollaborationTests {
         let defaults = [
             "com.kakao.mac-cu", "com.oozoofrog.Oozoofrog", "dev.oozoofrog.KCSecretMac",
             "dev.oozoofrog.FrolothRemoteMac", "io.froloth.remote.mac",
+            "dev.oozoofrog.RemoteSudoMac", "io.remotesudo.mac",
         ]
         #expect(DaemonService.privilegedActionSigningIDs == Set(defaults))
         for identifier in defaults {
             #expect(DaemonService.defaultPrivilegedActionPeerPolicy(Self.pinnedPeer(signingIdentifier: identifier)))
         }
         #expect(!DaemonService.defaultPrivilegedActionPeerPolicy(Self.pinnedPeer(signingIdentifier: "io.froloth.remote.ios")))
+        #expect(!DaemonService.defaultPrivilegedActionPeerPolicy(Self.pinnedPeer(signingIdentifier: "io.remotesudo.ios")))
         let permissive = makeDaemon(peerPolicy: { _ in true })
         let anonymous = IPCPeerContext(uid: getuid(), pid: getpid(), processName: "test")
         #expect(permissive.handle(authorizeRequest(), peer: anonymous).ok)
@@ -1063,7 +1065,7 @@ struct ActionAuthorizationCollaborationTests {
     @Test("Client disconnect cancels the pending approval and never issues a lease")
     func clientDisconnectCancelsApproval() async throws {
         let approver = BlockingApprover()
-        let auditURL = URL(fileURLWithPath: "/Volumes/eyedisk/tmp").appendingPathComponent("kc-action-auth-\(UUID().uuidString).json")
+        let auditURL = FileManager.default.temporaryDirectory.appendingPathComponent("kc-action-auth-\(UUID().uuidString).json")
         let daemon = DaemonService(
             store: InMemorySecretStore(),
             auditLog: AuditLogStore(fileURL: auditURL),
@@ -1117,7 +1119,7 @@ struct ActionAuthorizationCollaborationTests {
 
     @Test("UnixSocketIPCServer reports a client that hangs up while its request is still being handled")
     func serverReportsDisconnect() throws {
-        let dir = URL(fileURLWithPath: "/Volumes/eyedisk/tmp").appendingPathComponent("kcipc-\(UUID().uuidString.prefix(6))")
+        let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("kcipc-\(UUID().uuidString.prefix(6))")
         let socketURL = dir.appendingPathComponent("s.sock")
         let disconnected = DispatchSemaphore(value: 0)
         let handlerEntered = DispatchSemaphore(value: 0)

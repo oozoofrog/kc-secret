@@ -724,7 +724,7 @@ public final class ZeroPlaintextMCPServer: @unchecked Sendable {
         [
         [
             "name": "list_remote_hosts",
-            "description": "List saved FrolothRemote host profiles (name, host, port, auth kind, trust requirement, Tailscale flag, stored-credential flag, last probe). Zero-plaintext: never returns passwords.",
+            "description": "List saved RemoteSudo host profiles (name, host, port, auth kind, trust requirement, Tailscale flag, stored-credential flag, last probe). Zero-plaintext: never returns passwords.",
             "inputSchema": ["type": "object", "properties": [:]],
         ],
         [

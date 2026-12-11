@@ -96,7 +96,7 @@ struct VaultAndSettingsView: View {
                         .scaledSquare(24, relativeTo: .headline)
                         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.lg, style: .continuous))
                 }
-                Text("FrolothRemote")
+                Text("RemoteSudo")
                     .font(DesignTokens.Typography.headline)
                     .foregroundStyle(DesignTokens.Colors.textPrimary)
             }

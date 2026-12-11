@@ -108,7 +108,7 @@ struct MacApprovalCardView: View {
                 tint: request.isPermanentLease ? .red : .orange
             )
             if request.isPermanentLease {
-                Label("영구 리스 승인 시 FrolothRemote 재시작 후에도 유지되며, 직접 폐기할 때까지 만료·횟수 제한 없이 실행됩니다.", systemImage: "exclamationmark.triangle.fill")
+                Label("영구 리스 승인 시 RemoteSudo 재시작 후에도 유지되며, 직접 폐기할 때까지 만료·횟수 제한 없이 실행됩니다.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption2)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)

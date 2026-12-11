@@ -6,32 +6,42 @@ import Testing
 
 @Suite("Backward compat: kc-secret Keychain services")
 struct BackwardCompatServiceTests {
-    @Test("resolvedService prefers FROLOTH_REMOTE_SERVICE, then KC_SECRET_SERVICE, then io.kc-secret.cli")
+    @Test("resolvedService prefers REMOTE_SUDO_SERVICE, then FROLOTH_REMOTE_SERVICE, then KC_SECRET_SERVICE, then io.kc-secret.cli")
     func resolvedServiceOrder() {
         #expect(KcSecretServiceDefaults.defaultService == "io.kc-secret.cli")
         #expect(KcSecretServiceDefaults.legacyOozoofrogService == "dev.oozoofrog.kc-secret")
+        #expect(KcSecretServiceDefaults.remoteSudoService == "io.remotesudo.cli")
         #expect(KcSecretServiceDefaults.frolothService == "io.froloth.remote.cli")
         #expect(KcSecretServiceDefaults.legacyFallbackServices == ["io.kc-secret.cli", "dev.oozoofrog.kc-secret"])
 
         #expect(KcSecretServiceDefaults.resolvedService(environment: [:]) == "io.kc-secret.cli")
         #expect(KcSecretServiceDefaults.resolvedService(environment: ["KC_SECRET_SERVICE": " custom.kc "]) == "custom.kc")
         #expect(KcSecretServiceDefaults.resolvedService(environment: [
+            "REMOTE_SUDO_SERVICE": "io.remotesudo.cli",
+            "FROLOTH_REMOTE_SERVICE": "io.froloth.remote.cli",
+            "KC_SECRET_SERVICE": "custom.kc",
+        ]) == "io.remotesudo.cli")
+        #expect(KcSecretServiceDefaults.resolvedService(environment: [
             "FROLOTH_REMOTE_SERVICE": "io.froloth.remote.cli",
             "KC_SECRET_SERVICE": "custom.kc",
         ]) == "io.froloth.remote.cli")
         // Blank overrides are ignored and fall through to the next source.
         #expect(KcSecretServiceDefaults.resolvedService(environment: [
+            "REMOTE_SUDO_SERVICE": " ",
             "FROLOTH_REMOTE_SERVICE": "  \n",
             "KC_SECRET_SERVICE": "custom.kc",
         ]) == "custom.kc")
         #expect(KcSecretServiceDefaults.resolvedService(environment: ["KC_SECRET_SERVICE": ""]) == "io.kc-secret.cli")
-        #expect(KeychainSecretStore.resolvedDefaultService(environment: ["FROLOTH_REMOTE_SERVICE": "x.y"]) == "x.y")
+        #expect(KeychainSecretStore.resolvedDefaultService(environment: ["REMOTE_SUDO_SERVICE": "x.y"]) == "x.y")
+        #expect(KeychainSecretStore.resolvedDefaultService(environment: ["FROLOTH_REMOTE_SERVICE": "x.z"]) == "x.z")
     }
 
     @Test("resolvedLegacyServices is ordered and de-duplicated")
     func resolvedLegacyServicesOrder() {
         #expect(KcSecretServiceDefaults.resolvedLegacyServices(environment: [:])
             == ["io.kc-secret.cli", "dev.oozoofrog.kc-secret"])
+        #expect(KcSecretServiceDefaults.resolvedLegacyServices(environment: ["REMOTE_SUDO_SERVICE": "io.remotesudo.cli"])
+            == ["io.remotesudo.cli", "io.kc-secret.cli", "dev.oozoofrog.kc-secret"])
         #expect(KcSecretServiceDefaults.resolvedLegacyServices(environment: ["FROLOTH_REMOTE_SERVICE": "io.froloth.remote.cli"])
             == ["io.froloth.remote.cli", "io.kc-secret.cli", "dev.oozoofrog.kc-secret"])
         #expect(KcSecretServiceDefaults.resolvedLegacyServices(environment: ["KC_SECRET_SERVICE": "dev.oozoofrog.kc-secret"])
@@ -137,11 +147,11 @@ struct BackwardCompatServiceTests {
         // Construction only: no Keychain I/O happens until a read/write is issued.
         let migrating = MigratingSecretStore.withDefaultLegacyFallback(
             primary: vault,
-            environment: ["FROLOTH_REMOTE_SERVICE": "io.froloth.remote.cli"]
+            environment: ["REMOTE_SUDO_SERVICE": "io.remotesudo.cli"]
         )
         let multi = try #require(migrating.legacy as? MultiServiceKeychainStore)
         let services = multi.stores.compactMap { ($0 as? KeychainSecretStore)?.service }
-        #expect(services == ["io.froloth.remote.cli", "io.kc-secret.cli", "dev.oozoofrog.kc-secret"])
+        #expect(services == ["io.remotesudo.cli", "io.kc-secret.cli", "dev.oozoofrog.kc-secret"])
     }
 }
 
@@ -149,7 +159,7 @@ struct BackwardCompatServiceTests {
 struct RemoteHostDomainTests {
     private func makeTempDirectory() -> URL {
         FileManager.default.temporaryDirectory
-            .appendingPathComponent("froloth-remote-hosts-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("remote-sudo-hosts-\(UUID().uuidString)", isDirectory: true)
     }
 
     @Test(
@@ -237,7 +247,7 @@ struct RemoteHostDomainTests {
     func registryCRUDAndZeroPlaintext() throws {
         let dir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let storageURL = dir.appendingPathComponent("FrolothRemote/remote-hosts.json")
+        let storageURL = dir.appendingPathComponent("RemoteSudo/remote-hosts.json")
         let credentials = InMemoryRemoteCredentialStore()
         let registry = RemoteHostRegistry(storageURL: storageURL, credentialStore: credentials)
 

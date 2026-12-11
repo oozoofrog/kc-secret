@@ -486,7 +486,7 @@ final class KCSecretMacAppModel: ObservableObject {
             do {
                 try relay.registerSilentSubscriptions()
             } catch {
-                fputs("[FrolothRemote] CloudKit registerSilentSubscriptions failed: \(error.localizedDescription)\n", stderr)
+                fputs("[RemoteSudo] CloudKit registerSilentSubscriptions failed: \(error.localizedDescription)\n", stderr)
             }
         }
     }
@@ -563,7 +563,7 @@ final class KCSecretMacAppModel: ObservableObject {
         authRecorder.markPreferLocalNext()
         Task {
             do {
-                try await core.vault.unlock(reason: "FrolothRemote 보관함 잠금 해제")
+                try await core.vault.unlock(reason: "RemoteSudo 보관함 잠금 해제")
                 core.status.dismiss()
                 refresh(reloadVault: false)
             } catch {
@@ -594,10 +594,10 @@ final class KCSecretMacAppModel: ObservableObject {
             do {
                 try await core.vault.unlockRemotely {
                     let request = ApprovalRequest(
-                        keys: ["FrolothRemote"],
+                        keys: ["RemoteSudo"],
                         action: ApprovalActionKind.unlockMacVault.rawValue,
                         reason: "Mac 보관함 잠금 해제 (iPhone Face ID)",
-                        commandSummary: "FrolothRemote 보관함 열기",
+                        commandSummary: "RemoteSudo 보관함 열기",
                         callerProcess: "KCSecretMac",
                         requiredAuthLevel: .standard,
                         allowRemoteUnlock: true,
@@ -1169,7 +1169,7 @@ final class MacApprovalPanelController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        panel.title = "FrolothRemote 승인 요청"
+        panel.title = "RemoteSudo 승인 요청"
         panel.delegate = self
         panel.level = .floating
         panel.becomesKeyOnlyIfNeeded = false
@@ -1235,7 +1235,7 @@ final class KCSecretMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        fputs("[FrolothRemote] Remote notification registration failed: \(error.localizedDescription)\n", stderr)
+        fputs("[RemoteSudo] Remote notification registration failed: \(error.localizedDescription)\n", stderr)
     }
 
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
@@ -1266,7 +1266,7 @@ struct KCSecretMacApp: App {
                 .frame(minWidth: 380, idealWidth: 380, maxWidth: 380, minHeight: 480, idealHeight: 480, maxHeight: 480)
         } label: {
             Label(
-                model.pendingApprovalCount == 0 ? "FrolothRemote" : "FrolothRemote (\(model.pendingApprovalCount))",
+                model.pendingApprovalCount == 0 ? "RemoteSudo" : "RemoteSudo (\(model.pendingApprovalCount))",
                 systemImage: model.pendingApprovalCount == 0 ? "key.fill" : "exclamationmark.shield.fill"
             )
             // Idempotent fallback in case the delegate instance was not reachable during `init()`.
@@ -1274,7 +1274,7 @@ struct KCSecretMacApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("FrolothRemote 보관함 및 설정", id: "vault-window") {
+        Window("RemoteSudo 보관함 및 설정", id: "vault-window") {
             VaultAndSettingsView(model: model)
                 .frame(minWidth: 840, minHeight: 580)
         }

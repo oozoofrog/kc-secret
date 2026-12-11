@@ -82,7 +82,7 @@ public enum DesignTokens {
     }
 }
 
-public enum FrolothStatusTone: Sendable {
+public enum RemoteSudoStatusTone: Sendable {
     case success
     case warning
     case danger
@@ -108,12 +108,12 @@ public enum FrolothStatusTone: Sendable {
 }
 
 /// Accessible status pill combining an SF Symbol, text label, and semantic border.
-public struct FrolothStatusPill: View {
+public struct RemoteSudoStatusPill: View {
     public let title: String
     public let systemImage: String
-    public let tone: FrolothStatusTone
+    public let tone: RemoteSudoStatusTone
 
-    public init(_ title: String, systemImage: String, tone: FrolothStatusTone) {
+    public init(_ title: String, systemImage: String, tone: RemoteSudoStatusTone) {
         self.title = title
         self.systemImage = systemImage
         self.tone = tone

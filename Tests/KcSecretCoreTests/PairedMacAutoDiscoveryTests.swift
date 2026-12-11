@@ -98,7 +98,7 @@ struct PairedMacAutoDiscoveryTests {
         #expect(localFallback.preferredHost == "macmini.local")
     }
 
-    @Test("PairingInviteCodec accepts both kc-secret and froloth-remote schemes and preserves remoteEndpoint")
+    @Test("PairingInviteCodec accepts remote-sudo, froloth-remote, and kc-secret schemes and preserves remoteEndpoint")
     func pairingInviteDualSchemeDecode() throws {
         let ep = RemoteEndpointMetadata(
             deviceClass: "mac",
@@ -115,15 +115,20 @@ struct PairedMacAutoDiscoveryTests {
             remoteEndpoint: ep
         )
         let encoded = try PairingInviteCodec.encode(invite)
-        #expect(encoded.hasPrefix("kc-secret://pair#"))
+        #expect(encoded.hasPrefix("remote-sudo://pair#"))
 
-        let decodedLegacy = try PairingInviteCodec.decode(encoded)
+        let decodedPrimary = try PairingInviteCodec.decode(encoded)
+        #expect(decodedPrimary.remoteEndpoint == ep)
+
+        let rewrittenFroloth = encoded.replacingOccurrences(of: "remote-sudo://", with: "froloth-remote://")
+        let decodedFroloth = try PairingInviteCodec.decode(rewrittenFroloth)
+        #expect(decodedFroloth.remoteEndpoint == ep)
+        #expect(decodedFroloth.hostDisplayName == "oozoofrog의 Mac mini")
+
+        let rewrittenLegacy = encoded.replacingOccurrences(of: "remote-sudo://", with: "kc-secret://")
+        let decodedLegacy = try PairingInviteCodec.decode(rewrittenLegacy)
         #expect(decodedLegacy.remoteEndpoint == ep)
-
-        let rewritten = encoded.replacingOccurrences(of: "kc-secret://", with: "froloth-remote://")
-        let decodedNew = try PairingInviteCodec.decode(rewritten)
-        #expect(decodedNew.remoteEndpoint == ep)
-        #expect(decodedNew.hostDisplayName == "oozoofrog의 Mac mini")
+        #expect(decodedLegacy.hostDisplayName == "oozoofrog의 Mac mini")
     }
 
     @Test("TrustedDeviceDirectory skips duplicate timestamps and republishes when screenSharing changes")
@@ -179,7 +184,7 @@ struct PairedMacAutoDiscoveryTests {
     @Test("PairedMacProfileReconciler auto-creates Mac hosts, preserves vaultKeyName & password, and skips iOS devices")
     func reconcilerLifecycle() throws {
         let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("froloth-reconciler-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("remote-sudo-reconciler-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 

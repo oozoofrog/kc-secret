@@ -2,21 +2,20 @@
   "version": 1,
   "lockedAt": "2026-12-08T08:15:53Z",
   "project": {
-    "name": "FrolothRemote",
-    "slug": "froloth-remote",
-    "oneLiner": "GitHub Froloth 마스코트와 하드웨어 금고 보안 실드를 결합한 FrolothRemote Apple 네이티브 브랜드 및 앱 아이콘 체계",
+    "name": "RemoteSudo",
+    "slug": "remote-sudo",
+    "oneLiner": "하드웨어 보안 키·Zero-Plaintext 권한 승격·Mac 원격 화면 제어를 통합한 RemoteSudo Apple 네이티브 브랜드 및 앱 아이콘 체계",
     "audience": "에이전트 CLI·MCP와 Mac 원격 화면 제어를 함께 쓰는 시니어 엔지니어 (macOS · iOS/iPadOS · watchOS)",
     "platforms": [
       "apple"
     ],
     "references": [
-      "아노다이즈드 티타늄-슬레이트 하드웨어 보안 키와 물리 금고 방패 계측기",
-      "공식 GitHub Froloth 마스코트(나무늘보+개구리) 실루엣"
+      "아노다이즈드 티타늄-슬레이트 하드웨어 보안 키와 물리 금고 방패 계측기"
     ],
     "constraints": [
       "흔한 보라·인디고 SaaS 그라데이션(#6366F1/#8B5CF6) 및 과한 네온 발광 절대 배제",
-      "아이콘 내부에 작은 텍스트(FROLOTH, REMOTE 등 글자) 넣지 않기",
-      "공식 GitHub Froloth 마스코트(나무늘보+개구리) 실루엣과 표정을 훼손하지 않고 60pt 홈 화면에서도 즉시 식별되게 유지",
+      "아이콘 내부에 작은 텍스트(REMOTESUDO, SUDO, FROLOTH, REMOTE 등 글자) 넣지 않기",
+      "팀 아바타를 배제하고 RemoteSudo 본질이 60pt 홈 화면·32px·16px에서도 즉시 식별되게 유지",
       "Dynamic Type, Dark/Tinted 홈 화면 모드, Reduce Motion을 100% 존중"
     ]
   },
@@ -24,7 +23,7 @@
     "id": "hardware-vault-shield",
     "name": "하드웨어 금고 · 보안 실드",
     "tagline": "무광 티타늄 슬레이트 금고판 + 하단 에메랄드 열쇠 방패 배지 (에이전트 보안·Zero-Plaintext 강조)",
-    "rationale": "Froloth 마스코트를 정밀한 하드웨어 금고 방패 안에 안치하고, 우측 하단 열쇠 방패 배지로 '에이전트 보안 금고 & Zero-Plaintext 승인' 정체성을 60pt 홈 화면에서도 한눈에 전달합니다.",
+    "rationale": "무광 티타늄 슬레이트 금고와 에메랄드 강조 톤을 기반으로 RemoteSudo 본질(원격 sudo 권한 승격 · Zero-Plaintext 승인 · Mac 원격 제어) 정체성을 전달합니다.",
     "referenceMetaphor": "아노다이즈드 티타늄 하드웨어 보안 키 + 물리 금고 방패 계측기",
     "palette": {
       "light": {
@@ -82,12 +81,12 @@
   },
   "rejectedPatterns": [
     "흔한 보라·인디고 SaaS 그라데이션(#6366F1/#8B5CF6) 및 과한 네온 발광",
-    "앱 아이콘 내부의 작은 텍스트(FROLOTH, REMOTE 등 글자)",
-    "후보 B(원격 콘솔 창+포인터 커서) 및 후보 C(동심원 비콘+신호 아크) 방향 — Round 1 검토에서 후보 A(하드웨어 금고·보안 실드)로 확정"
+    "앱 아이콘 내부의 작은 텍스트(REMOTESUDO, SUDO, FROLOTH, REMOTE 등 글자)",
+    "팀 마스코트(아바타) 기반 앱 아이콘 — RemoteSudo 브랜드 개편에서 제외"
   ],
-  "notes": "RemoteDebug 검토 승인 (reviewId: rv_eee845d4b340, decisionId: FF2438A7-2282-4E72-BBA5-C32441AB5A7F, decidedBy: iPad app, 2026-12-08T08:15:53Z). Candidate A(hardware-vault-shield)를 iOS(Light/Dark/Tinted/BrandIcon), watchOS, macOS(AppIcon.png/icns) 전 플랫폼 프로덕션 아이콘 및 Apple 디자인 토큰 기준으로 잠금.",
+  "notes": "UI/디자인 토큰은 rv_eee845d4b340에서 확정된 hardware-vault-shield 유지. RemoteSudo 브랜드 리네이밍과 팀 아바타 제거 아이콘 3종(rv_90a98afa300b) 검토 대기 중.",
   "realContent": {
-    "appTitle": "FrolothRemote",
+    "appTitle": "RemoteSudo",
     "primaryAction": "연결 테스트 (Probe)",
     "secondaryAction": "실시간 원격 제어",
     "navItems": [
@@ -129,12 +128,12 @@
       },
       {
         "title": "xcode-mcp-allow-folder · Host Gate 요청",
-        "subtitle": "/Volumes/eyedisk/develop/froloth/FrolothRemote · zeroized sudo -S",
+        "subtitle": "/Users/oozoofrog/develop/froloth/FrolothRemote · zeroized sudo -S",
         "status": "대기 중 (.strict)",
         "meta": "E2EE HPKE"
       }
     ],
-    "longStringSample": "oozoofrog-macmini.taild65e84.ts.net:5900 · dev.oozoofrog.FrolothRemoteIOS · io.froloth.remote.vnc-credentials",
+    "longStringSample": "oozoofrog-macmini.taild65e84.ts.net:5900 · dev.oozoofrog.RemoteSudoIOS · io.remotesudo.vnc-credentials",
     "emptyState": {
       "title": "저장된 Mac 호스트가 없습니다",
       "body": "Mac의 Tailscale IP(100.64.0.0/10) 또는 MagicDNS(.ts.net) 주소를 추가해 Apple ARD 원격 제어를 시작하세요.",

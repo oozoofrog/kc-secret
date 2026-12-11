@@ -4,7 +4,7 @@ import KcSecretMacRuntime
 import KcSecretStorage
 import RFBKit
 
-/// Executes `remote …` CLI subcommands (available on both `froloth-remote` and `kc-secret`).
+/// Executes `remote …` CLI subcommands (available on both `remote-sudo` and `kc-secret`).
 ///
 /// Zero-plaintext by construction: no code path reads, accepts, or prints a password. The registry,
 /// probe, and environment are injected so unit tests are deterministic and never touch the network,
@@ -85,7 +85,7 @@ struct RemoteCommandHandler {
             return 0
         }
         if summaries.isEmpty {
-            output.writeStdout("No saved remote hosts. Add one with: froloth-remote remote hosts add --name <NAME> --host <HOST>")
+            output.writeStdout("No saved remote hosts. Add one with: remote-sudo remote hosts add --name <NAME> --host <HOST>")
             return 0
         }
         for s in summaries {
@@ -129,7 +129,7 @@ struct RemoteCommandHandler {
             output.writeStdout(Self.encode(["ok": true, "host": host]))
         } else {
             output.writeStdout("Saved remote host '\(profile.name)' (\(profile.endpointSummary), auth=\(authKind.rawValue), trust=\(trust.rawValue)) id=\(profile.id.uuidString)")
-            output.writeStdout("  Password is not stored by this command; enter it in the FrolothRemote app (Keychain) or bind --vault-key.")
+            output.writeStdout("  Password is not stored by this command; enter it in the RemoteSudo app (Keychain) or bind --vault-key.")
         }
         return 0
     }
@@ -167,17 +167,17 @@ struct RemoteCommandHandler {
                 "default_trust_policy": RemoteTrustRequirement.strictAppleARD.rawValue,
                 "resolved_service": resolved,
                 "legacy_keychain_services": services,
-                "binaries": ["froloth-remote", "kc-secret"],
+                "binaries": ["remote-sudo", "kc-secret"],
                 "kc_secret_compatible": true,
                 "registry_path": registry.storageURL.path,
             ]))
         } else {
-            output.writeStdout("FrolothRemote status")
+            output.writeStdout("RemoteSudo status")
             output.writeStdout("  Saved hosts:          \(count)")
             output.writeStdout("  Default trust policy: \(RemoteTrustRequirement.strictAppleARD.rawValue)")
             output.writeStdout("  Keychain service:     \(resolved)")
             output.writeStdout("  Legacy service chain: \(services.joined(separator: " -> "))")
-            output.writeStdout("  Binaries:             froloth-remote, kc-secret (same command set; kc-secret remains fully compatible)")
+            output.writeStdout("  Binaries:             remote-sudo, kc-secret (same command set; kc-secret remains fully compatible)")
             output.writeStdout("  Registry:             \(registry.storageURL.path)")
         }
         return 0

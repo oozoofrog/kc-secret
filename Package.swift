@@ -3,14 +3,14 @@
 import PackageDescription
 
 let package = Package(
-    name: "FrolothRemote",
+    name: "RemoteSudo",
     platforms: [
         .macOS(.v15),
         .iOS(.v18),
     ],
     products: [
         .executable(name: "kc-secret", targets: ["kc-secret"]),
-        .executable(name: "froloth-remote", targets: ["froloth-remote"]),
+        .executable(name: "remote-sudo", targets: ["remote-sudo"]),
         .executable(name: "KCSecretMac", targets: ["KCSecretMac"]),
         .library(name: "KcSecretMacRuntime", targets: ["KcSecretMacRuntime"]),
         .library(name: "KcSecretCore", targets: ["KcSecretCore"]),
@@ -51,7 +51,7 @@ let package = Package(
             dependencies: ["KcSecretCore"]
         ),
         .executableTarget(
-            name: "froloth-remote",
+            name: "remote-sudo",
             dependencies: ["KcSecretCore"]
         ),
         .executableTarget(

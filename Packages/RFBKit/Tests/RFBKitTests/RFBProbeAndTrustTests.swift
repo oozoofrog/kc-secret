@@ -219,9 +219,9 @@ struct RFBProbeAndTrustTests {
 
     // MARK: - Live target
 
-    @Test("Live Mac mini Screen Sharing probe (opt-in via FROLOTH_LIVE_RFB_PROBE=1)")
+    @Test("Live Mac mini Screen Sharing probe (opt-in via REMOTESUDO_LIVE_RFB_PROBE=1)")
     func liveMacMiniScreenSharingProbe() async throws {
-        guard ProcessInfo.processInfo.environment["FROLOTH_LIVE_RFB_PROBE"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["REMOTESUDO_LIVE_RFB_PROBE"] == "1" else { return }
 
         let result = try await RFBServerProbe.probe(host: "100.112.88.120", port: 5900, timeoutSeconds: 8)
         print("LIVE PROBE: \(result)")

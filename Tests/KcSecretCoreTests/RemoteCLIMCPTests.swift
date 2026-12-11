@@ -6,9 +6,9 @@ import KcSecretStorage
 import RFBKit
 import Testing
 
-/// Wave 2: `remote …` CLI subcommands (froloth-remote + kc-secret) and the zero-plaintext
+/// Wave 2: `remote …` CLI subcommands (remote-sudo + kc-secret) and the zero-plaintext
 /// `list_remote_hosts` / `probe_remote_host` MCP tools. No network, no real Keychain.
-@Suite("FrolothRemote CLI + MCP")
+@Suite("RemoteSudo CLI + MCP")
 struct RemoteCLIMCPTests {
     // MARK: Fixtures
 
@@ -68,7 +68,7 @@ struct RemoteCLIMCPTests {
         environment: [String: String] = [:]
     ) -> Fixture {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("froloth-remote-cli-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("remote-sudo-cli-\(UUID().uuidString)", isDirectory: true)
         let credentials = InMemoryRemoteCredentialStore()
         let registry = RemoteHostRegistry(
             storageURL: directory.appendingPathComponent("remote-hosts.json"),
@@ -311,7 +311,7 @@ struct RemoteCLIMCPTests {
 
     @Test("remote status reports host count, strict default trust, legacy service chain and binaries")
     func statusReport() async throws {
-        let fx = makeFixture(environment: ["FROLOTH_REMOTE_SERVICE": "io.froloth.remote.cli"])
+        let fx = makeFixture(environment: ["REMOTE_SUDO_SERVICE": "io.remotesudo.cli"])
         defer { try? FileManager.default.removeItem(at: fx.directory) }
         try fx.registry.save(profile: RemoteHostProfile(name: "a", host: "100.64.0.1"))
         try fx.registry.save(profile: RemoteHostProfile(name: "b", host: "100.64.0.2"))
@@ -320,24 +320,24 @@ struct RemoteCLIMCPTests {
         #expect(payload["saved_host_count"] as? Int == 2)
         #expect(payload["default_trust_policy"] as? String == "strict_ard")
         #expect(payload["legacy_keychain_services"] as? [String]
-            == ["io.froloth.remote.cli", "io.kc-secret.cli", "dev.oozoofrog.kc-secret"])
-        #expect(payload["binaries"] as? [String] == ["froloth-remote", "kc-secret"])
+            == ["io.remotesudo.cli", "io.kc-secret.cli", "dev.oozoofrog.kc-secret"])
+        #expect(payload["binaries"] as? [String] == ["remote-sudo", "kc-secret"])
         #expect(payload["kc_secret_compatible"] as? Bool == true)
     }
 
-    @Test("--help and agent-guide mention froloth-remote, kc-secret compatibility and remote commands")
+    @Test("--help and agent-guide mention remote-sudo, kc-secret compatibility and remote commands")
     func helpAndAgentGuide() async throws {
         let fx = makeFixture()
         defer { try? FileManager.default.removeItem(at: fx.directory) }
         #expect((await fx.run(["--help"])) == 0)
-        #expect(fx.output.stdout.contains("froloth-remote"))
+        #expect(fx.output.stdout.contains("remote-sudo"))
         #expect(fx.output.stdout.contains("kc-secret remote probe"))
         #expect(fx.output.stdout.contains("kc-secret remote hosts add"))
         fx.output.stdoutLines.removeAll()
 
         #expect((await fx.run(["agent-guide", "--json"])) == 0)
         let guide = try json(fx.output.stdout)
-        #expect(guide["binaries"] as? [String] == ["froloth-remote", "kc-secret"])
+        #expect(guide["binaries"] as? [String] == ["remote-sudo", "kc-secret"])
         let workflow = try #require(guide["workflow"] as? [String])
         #expect(workflow.contains { $0.contains("remote probe") })
         #expect((guide["exit_codes"] as? [String: String])?.count == 9) // 0...8 preserved

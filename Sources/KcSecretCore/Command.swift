@@ -439,8 +439,8 @@ public enum CLIParseError: Error, Equatable, CustomStringConvertible {
 
 public enum CLIParser {
     public static let usageText = """
-    kc-secret / froloth-remote - macOS Keychain secret handoff CLI (local & remote out-of-band)
-    (`froloth-remote` is the FrolothRemote binary; `kc-secret` stays fully compatible and exposes the same commands.)
+    kc-secret / remote-sudo - macOS Keychain secret handoff CLI (local & remote out-of-band)
+    (`remote-sudo` is the RemoteSudo binary; `kc-secret` stays fully compatible and exposes the same commands.)
 
     USAGE:
       kc-secret auth init [--label <LABEL>] [--force]
@@ -484,7 +484,7 @@ public enum CLIParser {
       set               Store a secret from interactive no-echo TTY or --gui native dialog (non-TTY piped stdin is blocked).
       import-clipboard  Read secret from macOS clipboard, store in Keychain/Vault, and clear clipboard.
       run               Inject secrets via env/FD/stdin into a child process with real-time [REDACTED] output filtering.
-      remote            FrolothRemote RFB hosts: credential-free probe, zero-plaintext host registry, status. Passwords are never accepted as arguments.
+      remote            RemoteSudo RFB hosts: credential-free probe, zero-plaintext host registry, status. Passwords are never accepted as arguments.
       web-login         Perform domain-bound HTTPS login in memory and store encrypted session cookies in the Vault.
       web-request       Send an authenticated HTTPS request to a bound domain using an encrypted Vault session.
       status            Show masked preview, byte length, policy, and modification timestamp for a key.
@@ -1329,7 +1329,7 @@ public enum CLIParser {
         return .migrate(deleteLegacy: deleteLegacy, jsonOutput: jsonOutput)
     }
 
-    // MARK: remote (FrolothRemote)
+    // MARK: remote (RemoteSudo)
 
     /// Splits `<host>`, `<host>:<port>`, `[<ipv6>]`, `[<ipv6>]:<port>` or a bare IPv6 literal.
     public static func parseRemoteEndpoint(_ raw: String) throws -> (host: String, port: UInt16?) {

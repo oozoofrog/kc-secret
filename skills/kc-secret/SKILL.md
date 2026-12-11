@@ -3,9 +3,9 @@ name: kc-secret
 description: Zero-plaintext secret brokering, Capability Leases, MCP server integration, and Any-One-Device-Wins multi-device approval across Mac, iPhone/iPad, Apple Watch, and WebAuthn Passkey.
 ---
 
-# kc-secret / FrolothRemote v3 Agent Usage Guide
+# kc-secret / RemoteSudo v3 Agent Usage Guide
 
-`froloth-remote` is the FrolothRemote CLI; `kc-secret` is the original name and stays fully compatible (same subcommands, flags, env vars, exit codes `0`..`8`, Keychain services). Every command below works with either binary. To migrate, install both or `ln -sf ~/.local/bin/froloth-remote ~/.local/bin/kc-secret`.
+`remote-sudo` is the RemoteSudo CLI; `kc-secret` is the original name and stays fully compatible (same subcommands, flags, env vars, exit codes `0`..`8`, Keychain services). Every command below works with either binary. To migrate, install both or `ln -sf ~/.local/bin/remote-sudo ~/.local/bin/kc-secret`.
 
 ## Golden Rule (Security Invariant)
 **NEVER ask the user to paste an API key, token, or password into chat, and NEVER request raw secret bytes across IPC or MCP.**
@@ -27,7 +27,7 @@ Launch `kc-secret mcp` as a stdio MCP tool server exposing 13 zero-plaintext too
 - `list_pending_host_gates` — inspects unprivileged `/usr/bin/xcrun mcp-server status` and active pending host gate approvals
 - `request_host_gate_approval` — requests `.strict` out-of-band owner approval with ephemeral E2EE admin password delivery (zero Vault storage required; iPhone/iPad/paired Mac `SecureField` or local Mac card) to run a closed typed host gate (`xcode-mcp-approve` or `xcode-mcp-allow-folder`) inside `KCSecretMac` via zeroized `sudo -S -k -p ""`
 
-- `list_remote_hosts` — saved FrolothRemote host profiles as zero-plaintext summaries (name, host, port, auth kind, trust requirement, Tailscale flag, `hasStoredCredential`, last probe); works without the daemon
+- `list_remote_hosts` — saved RemoteSudo host profiles as zero-plaintext summaries (name, host, port, auth kind, trust requirement, Tailscale flag, `hasStoredCredential`, last probe); works without the daemon
 - `probe_remote_host` — `{host, port?, timeout_seconds?}`; credential-free RFB probe returning `protocol_banner`, `offered_security_types`, `supports_apple_ard`, `allows_weak_vnc`, `allows_unauthenticated`, `is_tailscale_host`, `latency_ms`, `satisfies_strict_ard`
 
 ### B. CLI Workflow
@@ -79,15 +79,15 @@ Launch `kc-secret mcp` as a stdio MCP tool server exposing 13 zero-plaintext too
    kc-secret drop create DEPLOY_TOKEN --mode link --hint "bob@example.com" --json
    ```
 
-5. **Remote hosts (FrolothRemote RFB, zero plaintext):**
+5. **Remote hosts (RemoteSudo RFB, zero plaintext):**
    ```sh
-   froloth-remote remote status --json
-   froloth-remote remote hosts list --json
-   froloth-remote remote probe 100.112.88.120 --json          # no credentials sent; satisfies_strict_ard == supports_apple_ard && !allows_weak_vnc && !allows_unauthenticated
-   froloth-remote remote hosts add --name "Mac mini" --host 100.112.88.120 --username me --json
-   froloth-remote remote hosts remove "Mac mini" --json
+   remote-sudo remote status --json
+   remote-sudo remote hosts list --json
+   remote-sudo remote probe 100.112.88.120 --json          # no credentials sent; satisfies_strict_ard == supports_apple_ard && !allows_weak_vnc && !allows_unauthenticated
+   remote-sudo remote hosts add --name "Mac mini" --host 100.112.88.120 --username me --json
+   remote-sudo remote hosts remove "Mac mini" --json
    ```
-   Never pass a password: `--password` is rejected (exit 2). The password is entered by the owner in the FrolothRemote app (Keychain) or bound via `--vault-key`. Weak auth requires an explicit matching `--trust`; non-Tailscale hosts require `--allow-non-tailscale`.
+   Never pass a password: `--password` is rejected (exit 2). The password is entered by the owner in the RemoteSudo app (Keychain) or bound via `--vault-key`. Weak auth requires an explicit matching `--trust`; non-Tailscale hosts require `--allow-non-tailscale`.
 
 ## Deterministic Exit Codes (`AgentExitCode`)
 - `0`: Success
@@ -101,4 +101,4 @@ Launch `kc-secret mcp` as a stdio MCP tool server exposing 13 zero-plaintext too
 - `8`: `daemon_unavailable` (`KCSecretMac` unreachable without `--standalone-local`, or mutual `LOCAL_PEERTOKEN` server mismatch)
 
 ## Self-Discovery
-Run `froloth-remote agent-guide --json` (or `kc-secret agent-guide --json`) for the machine-readable contract.
+Run `remote-sudo agent-guide --json` (or `kc-secret agent-guide --json`) for the machine-readable contract.

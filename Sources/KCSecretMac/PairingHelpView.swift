@@ -19,7 +19,7 @@ enum MacConnectionGuide {
         PairingHelpStep(
             number: 2,
             title: "iPhone 앱에서 동기화 1회 실행",
-            detail: "iPhone의 FrolothRemote 앱을 열고 동기화를 한 번 실행하세요. 각 기기는 자신의 기기 키를 CloudKit에 한 번 게시하고, 다른 기기의 키를 자동으로 발견합니다.",
+            detail: "iPhone의 RemoteSudo 앱을 열고 동기화를 한 번 실행하세요. 각 기기는 자신의 기기 키를 CloudKit에 한 번 게시하고, 다른 기기의 키를 자동으로 발견합니다.",
             tip: "Mac에서는 '지금 동기화'를 눌러 바로 확인할 수 있습니다.",
             systemImage: "iphone.and.arrow.forward"
         ),

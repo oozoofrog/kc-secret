@@ -2,9 +2,9 @@
   "version": 1,
   "round": 1,
   "project": {
-    "name": "FrolothRemote",
-    "slug": "froloth-remote",
-    "oneLiner": "GitHub Froloth 마스코트에 에이전트 보안 금고(A) · Mac 원격 화면 제어(B) · Tailscale 메시 신뢰(C)를 결합한 앱 아이콘 3종 및 Apple 네이티브 브랜드 환경 1:1 비교",
+    "name": "RemoteSudo",
+    "slug": "remote-sudo",
+    "oneLiner": "하드웨어 보안 키·Zero-Plaintext 권한 승격·Mac 원격 화면 제어를 통합한 RemoteSudo Apple 네이티브 브랜드 체계",
     "audience": "에이전트 CLI·MCP와 Mac 원격 화면 제어를 함께 쓰는 시니어 엔지니어 (macOS · iOS/iPadOS · watchOS)",
     "platforms": ["apple"],
     "references": [
@@ -14,13 +14,13 @@
     ],
     "constraints": [
       "흔한 보라·인디고 SaaS 그라데이션(#6366F1/#8B5CF6) 및 과한 네온 발광 절대 배제",
-      "아이콘 내부에 작은 텍스트(FROLOTH, REMOTE 등 글자) 넣지 않기",
-      "공식 GitHub Froloth 마스코트(나무늘보+개구리) 실루엣과 표정을 훼손하지 않고 60pt 홈 화면에서도 즉시 식별되게 유지",
+      "아이콘 내부에 작은 텍스트(REMOTESUDO, SUDO, FROLOTH, REMOTE 등 글자) 넣지 않기",
+      "팀 아바타를 배제하고 RemoteSudo 본질이 60pt 홈 화면에서도 즉시 식별되게 유지",
       "Dynamic Type, Dark/Tinted 홈 화면 모드, Reduce Motion을 100% 존중"
     ]
   },
   "realContent": {
-    "appTitle": "FrolothRemote",
+    "appTitle": "RemoteSudo",
     "primaryAction": "연결 테스트 (Probe)",
     "secondaryAction": "실시간 원격 제어",
     "navItems": ["보관함", "승인", "Mac 연결", "원격 제어"],
@@ -45,12 +45,12 @@
       },
       {
         "title": "xcode-mcp-allow-folder · Host Gate 요청",
-        "subtitle": "/Volumes/eyedisk/develop/froloth/FrolothRemote · zeroized sudo -S",
+        "subtitle": "/Users/oozoofrog/develop/froloth/FrolothRemote · zeroized sudo -S",
         "status": "대기 중 (.strict)",
         "meta": "E2EE HPKE"
       }
     ],
-    "longStringSample": "oozoofrog-macmini.taild65e84.ts.net:5900 · dev.oozoofrog.FrolothRemoteIOS · io.froloth.remote.vnc-credentials",
+    "longStringSample": "oozoofrog-macmini.taild65e84.ts.net:5900 · dev.oozoofrog.RemoteSudoIOS · io.remotesudo.vnc-credentials",
     "emptyState": {
       "title": "저장된 Mac 호스트가 없습니다",
       "body": "Mac의 Tailscale IP(100.64.0.0/10) 또는 MagicDNS(.ts.net) 주소를 추가해 Apple ARD 원격 제어를 시작하세요.",

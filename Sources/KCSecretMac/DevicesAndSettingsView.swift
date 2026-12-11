@@ -106,7 +106,7 @@ struct DevicesAndSettingsTab: View {
 
     private var endpoint: RemoteEndpointMetadata? { model.localRemoteEndpoint }
 
-    private var readiness: (title: String, icon: String, tone: FrolothStatusTone) {
+    private var readiness: (title: String, icon: String, tone: RemoteSudoStatusTone) {
         guard let endpoint else { return ("확인 중", "hourglass", .neutral) }
         if endpoint.screenSharingEnabled == false { return ("화면 공유 꺼짐", "exclamationmark.triangle.fill", .warning) }
         if endpoint.tailscaleIPs.isEmpty && endpoint.magicDNSName == nil { return ("Tailscale 대기", "network.slash", .warning) }
@@ -120,7 +120,7 @@ struct DevicesAndSettingsTab: View {
                     Label("이 Mac 원격 제어 준비", systemImage: "desktopcomputer")
                         .font(DesignTokens.Typography.headline)
                         .foregroundStyle(DesignTokens.Colors.textPrimary)
-                    FrolothStatusPill(readiness.title, systemImage: readiness.icon, tone: readiness.tone)
+                    RemoteSudoStatusPill(readiness.title, systemImage: readiness.icon, tone: readiness.tone)
                         .designMotion(trigger: readiness.title)
                     Spacer(minLength: DesignTokens.Spacing.sm)
                     Button {
@@ -483,7 +483,7 @@ struct DevicesAndSettingsTab: View {
         } header: {
             Text("Capability Lease (에이전트 임대)")
         } footer: {
-            Text("영구 리스는 FrolothRemote를 재시작해도 유지되며 평문 비밀 값은 저장되지 않습니다. 필요 없을 때 언제든 폐기할 수 있습니다.")
+            Text("영구 리스는 RemoteSudo를 재시작해도 유지되며 평문 비밀 값은 저장되지 않습니다. 필요 없을 때 언제든 폐기할 수 있습니다.")
         }
     }
 

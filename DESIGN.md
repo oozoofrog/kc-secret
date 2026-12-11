@@ -1,9 +1,9 @@
-# FrolothRemote — Design Environment
+# RemoteSudo — Design Environment
 
 ## Chosen Direction: 하드웨어 금고 · 보안 실드 (`hardware-vault-shield`)
 - **Tagline**: 무광 티타늄 슬레이트 금고판 + 하단 에메랄드 열쇠 방패 배지 (에이전트 보안·Zero-Plaintext 강조)
 - **Reference Metaphor**: 아노다이즈드 티타늄 하드웨어 보안 키 + 물리 금고 방패 계측기
-- **Rationale**: Froloth 마스코트를 정밀한 하드웨어 금고 방패 안에 안치하고, 우측 하단 열쇠 방패 배지로 '에이전트 보안 금고 & Zero-Plaintext 승인' 정체성을 60pt 홈 화면에서도 한눈에 전달합니다.
+- **Rationale**: 무광 티타늄-슬레이트 금고와 에메랄드 강조 톤을 기반으로 RemoteSudo 본질(원격 sudo 권한 승격·Zero-Plaintext 승인·Mac 원격 제어)에 집중한 순수 브랜드 체계를 구축합니다. (팀 아바타 제거 아이콘 3종 Round 1: `rv_90a98afa300b` 검토 대기)
 
 ## Plain-Language Dial Summary
 - **Density**: 58/100
@@ -13,12 +13,13 @@
 - **Motion**: 24/100
 
 ## Owner Co-Design Notes
-RemoteDebug 검토 승인 (reviewId: rv_eee845d4b340, decisionId: FF2438A7-2282-4E72-BBA5-C32441AB5A7F, decidedBy: iPad app, 2026-12-08T08:15:53Z). Candidate A(hardware-vault-shield)를 iOS(Light/Dark/Tinted/BrandIcon), watchOS, macOS(AppIcon.png/icns) 전 플랫폼 프로덕션 아이콘 및 Apple 디자인 토큰 기준으로 잠금.
+- 2026-12-08 (Round 1 UI 토큰 확정, `rv_eee845d4b340`): `#1C9262` / `#3DD68C` 에메랄드 + `#0E1419` / `#EEF2F0` 티타늄-슬레이트 Apple 디자인 토큰(`hardware-vault-shield`) 확정.
+- 2026-12-11 (RemoteSudo 브랜드 개편, `rv_90a98afa300b` 검토 대기): 팀 아바타를 제거하고 RemoteSudo 고유 정체성에 집중한 아이콘 3안(`sudo-elevation-gate`, `biometric-relay-key`, `remote-root-console`)을 RemoteDebug에 제출했으며, 결정 확정 후 전 플랫폼 `.icon`/Asset Catalog에 반영합니다.
 
 ## Explicitly Rejected Patterns
 - `흔한 보라·인디고 SaaS 그라데이션(#6366F1/#8B5CF6) 및 과한 네온 발광`
-- `앱 아이콘 내부의 작은 텍스트(FROLOTH, REMOTE 등 글자)`
-- `후보 B(원격 콘솔 창+포인터 커서) 및 후보 C(동심원 비콘+신호 아크) 방향 — Round 1 검토에서 후보 A(하드웨어 금고·보안 실드)로 확정`
+- `앱 아이콘 내부의 작은 텍스트(REMOTESUDO, SUDO, FROLOTH, REMOTE 등 글자)`
+- `팀 마스코트(아바타) 기반 앱 아이콘 — RemoteSudo 브랜드 개편에서 제외`
 
 ## Generated Platform Artifacts
 - SwiftUI Tokens: `.design-env/generated/apple/DesignTokens.swift`

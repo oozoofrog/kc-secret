@@ -82,10 +82,10 @@ struct MenuBarPopoverView: View {
 
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
                 HStack(spacing: DesignTokens.Spacing.sm) {
-                    Text("FrolothRemote")
+                    Text("RemoteSudo")
                         .font(DesignTokens.Typography.headline)
                         .foregroundStyle(DesignTokens.Colors.textPrimary)
-                    FrolothStatusPill(
+                    RemoteSudoStatusPill(
                         model.isUnlocked ? "잠금 해제됨" : "잠김",
                         systemImage: model.isUnlocked ? "lock.open.fill" : "lock.fill",
                         tone: model.isUnlocked ? .success : .warning
@@ -143,7 +143,7 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private var remoteControlPill: (title: String, icon: String, tone: FrolothStatusTone) {
+    private var remoteControlPill: (title: String, icon: String, tone: RemoteSudoStatusTone) {
         guard let endpoint = model.localRemoteEndpoint else { return ("확인 중", "hourglass", .neutral) }
         if endpoint.screenSharingEnabled == false { return ("화면 공유 꺼짐", "exclamationmark.triangle.fill", .warning) }
         if endpoint.tailscaleIPs.isEmpty && endpoint.magicDNSName == nil { return ("Tailscale 대기", "network.slash", .warning) }
@@ -168,7 +168,7 @@ struct MenuBarPopoverView: View {
                 }
             }
             Spacer(minLength: DesignTokens.Spacing.sm)
-            FrolothStatusPill(pill.title, systemImage: pill.icon, tone: pill.tone)
+            RemoteSudoStatusPill(pill.title, systemImage: pill.icon, tone: pill.tone)
                 .designMotion(trigger: pill.title)
             if pill.tone == .warning, model.localRemoteEndpoint?.screenSharingEnabled == false {
                 Button("시스템 설정 열기") { model.openScreenSharingSettings() }
@@ -425,7 +425,7 @@ struct MenuBarPopoverView: View {
                 .controlSize(.small)
                 .help(model.isUnlocked ? "새 보안 항목 추가" : "잠금을 해제하면 새 항목 작성 화면이 열립니다")
 
-                Button("FrolothRemote 열기") {
+                Button("RemoteSudo 열기") {
                     openWindowTab(0)
                     model.presentPendingApprovalPanelIfNeeded()
                 }

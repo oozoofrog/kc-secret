@@ -44,7 +44,7 @@ public final class AppRunner {
 
     public init(
         // Reads/migrates every known legacy Keychain service (io.kc-secret.cli, dev.oozoofrog.kc-secret,
-        // plus FROLOTH_REMOTE_SERVICE / KC_SECRET_SERVICE overrides).
+        // plus REMOTE_SUDO_SERVICE / FROLOTH_REMOTE_SERVICE / KC_SECRET_SERVICE overrides).
         store: any SecretStore = MigratingSecretStore.withDefaultLegacyFallback(primary: EncryptedVaultStore()),
         authStore: any OwnerAuthStore = KeychainOwnerAuthStore(),
         clipboard: any ClipboardProvider = PasteboardClipboard(),
@@ -2080,14 +2080,14 @@ public final class AppRunner {
                     "kc-secret run -k <KEY> -- <COMMAND>",
                     "kc-secret bridge list --json",
                     "kc-secret drop create <KEY> --mode link --json",
-                    "froloth-remote remote status --json",
-                    "froloth-remote remote hosts list --json",
-                    "froloth-remote remote probe <HOST>[:PORT] --json",
-                    "froloth-remote remote hosts add --name <NAME> --host <HOST> [--auth ard|vnc|none] [--trust strict_ard] --json",
-                    "froloth-remote remote hosts remove <NAME|HOST|ID> --json",
+                    "remote-sudo remote status --json",
+                    "remote-sudo remote hosts list --json",
+                    "remote-sudo remote probe <HOST>[:PORT] --json",
+                    "remote-sudo remote hosts add --name <NAME> --host <HOST> [--auth ard|vnc|none] [--trust strict_ard] --json",
+                    "remote-sudo remote hosts remove <NAME|HOST|ID> --json",
                 ],
-                "binaries": ["froloth-remote", "kc-secret"],
-                "compatibility": "froloth-remote and kc-secret share one command set; kc-secret remains fully compatible (legacy Keychain services are read and migrated transparently).",
+                "binaries": ["remote-sudo", "kc-secret"],
+                "compatibility": "remote-sudo and kc-secret share one command set; kc-secret remains fully compatible (legacy Keychain services are read and migrated transparently).",
                 "mcp_remote_tools": ["list_remote_hosts", "probe_remote_host"],
                 "exit_codes": [
                     "0": "ok",
@@ -2107,7 +2107,7 @@ public final class AppRunner {
         }
 
         output.writeStdout("kc-secret v2 Agent-First Security Guide (v3 Zero-Plaintext Broker)")
-        output.writeStdout("  Binaries: froloth-remote (FrolothRemote) and kc-secret (fully compatible, same commands).")
+        output.writeStdout("  Binaries: remote-sudo (RemoteSudo) and kc-secret (fully compatible, same commands).")
         output.writeStdout("  Rule: Never ask users to paste raw secrets or expose plaintext across IPC/MCP.")
         output.writeStdout("  1. Diagnose:  kc-secret doctor --json")
         output.writeStdout("  2. Inspect:   kc-secret status <KEY> --json  |  kc-secret list --json")
@@ -2115,7 +2115,7 @@ public final class AppRunner {
         output.writeStdout("  4. Request:   kc-secret request <KEY> --gui --reason \"...\"  |  remote-request")
         output.writeStdout("  5. Execute:   kc-secret run -k <KEY> -- <COMMAND>  (or --standalone-local)")
         output.writeStdout("  6. Drop/Brg:  kc-secret drop create <KEY>  |  kc-secret bridge list")
-        output.writeStdout("  7. Remote:    froloth-remote remote status|probe <HOST>|hosts list|add|remove  (passwords never accepted as args)")
+        output.writeStdout("  7. Remote:    remote-sudo remote status|probe <HOST>|hosts list|add|remove  (passwords never accepted as args)")
         output.writeStdout("  Exit codes:   0=ok 2=usage 3=missing 4=expired 5=denied 6=timeout 7=auth_unavailable 8=daemon_unavailable")
         output.writeStdout("  Full skill:   skills/kc-secret/SKILL.md")
         return 0

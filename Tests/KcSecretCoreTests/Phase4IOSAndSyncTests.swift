@@ -216,7 +216,7 @@ struct Phase4IOSAndSyncTests {
         )
 
         let link = try PairingInviteCodec.encode(invite)
-        #expect(link.hasPrefix("kc-secret://pair#"))
+        #expect(link.hasPrefix("remote-sudo://pair#"))
 
         // Round-trip with surrounding whitespace (clipboard copy/paste)
         let decoded = try PairingInviteCodec.decode("  \n\(link)\n  ", now: now.addingTimeInterval(60))

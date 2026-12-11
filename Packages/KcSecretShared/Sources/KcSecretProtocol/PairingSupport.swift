@@ -2,7 +2,7 @@ import Foundation
 import KcSecretCrypto
 import KcSecretDomain
 
-/// Structured payload carried inside a `kc-secret://pair#<base64url>` or `froloth-remote://pair#<base64url>` invite link.
+/// Structured payload carried inside a `remote-sudo://pair#<base64url>`, `froloth-remote://pair#<base64url>`, or `kc-secret://pair#<base64url>` invite link.
 public struct PairingInvitePayload: Codable, Equatable, Sendable {
     public let version: Int
     public let pairingID: UUID
@@ -126,25 +126,25 @@ public enum PairingInviteParseError: Error, Equatable, CustomStringConvertible {
         case .emptyInput:
             return "초대 링크가 비어 있습니다. Mac에서 QR을 스캔하거나 초대 링크를 복사해 붙여넣어 주세요."
         case .invalidURL:
-            return "올바른 초대 링크 형식이 아닙니다. `kc-secret://pair#...` 전체 링크를 붙여넣어 주세요."
+            return "올바른 초대 링크 형식이 아닙니다. `remote-sudo://pair#...` 전체 링크를 붙여넣어 주세요."
         case let .unsupportedScheme(scheme):
-            return "지원하지 않는 링크 형식(\(scheme))입니다. FrolothRemote에서 생성한 `kc-secret://pair#...` 또는 `froloth-remote://pair#...` 링크를 사용해 주세요."
+            return "지원하지 않는 링크 형식(\(scheme))입니다. RemoteSudo에서 생성한 `remote-sudo://pair#...` (또는 기존 `froloth-remote://`, `kc-secret://`) 링크를 사용해 주세요."
         case .missingPayload:
             return "초대 링크에 페어링 데이터가 빠져 있습니다. 링크 끝의 `#...` 부분이 잘리지 않았는지 확인해 주세요."
         case .corruptedPayload:
             return "초대 링크를 해석할 수 없습니다. Mac에서 초대 링크를 다시 복사하거나 새 QR 코드를 생성해 주세요."
         case .expired:
-            return "초대 코드가 만료되었습니다. FrolothRemote 설정에서 [초대 다시 만들기]를 눌러 새 QR·링크를 생성해 주세요."
+            return "초대 코드가 만료되었습니다. RemoteSudo 설정에서 [초대 다시 만들기]를 눌러 새 QR·링크를 생성해 주세요."
         }
     }
 
     public var description: String { userMessage }
 }
 
-/// Encodes and decodes `kc-secret://pair#<base64url>` and `froloth-remote://pair#<base64url>` invite links while keeping key material in the URL fragment.
+/// Encodes and decodes `remote-sudo://pair#<base64url>`, `froloth-remote://pair#<base64url>`, and `kc-secret://pair#<base64url>` invite links while keeping key material in the URL fragment.
 public enum PairingInviteCodec {
-    public static let scheme = "kc-secret"
-    public static let supportedSchemes: Set<String> = ["kc-secret", "froloth-remote"]
+    public static let scheme = "remote-sudo"
+    public static let supportedSchemes: Set<String> = ["remote-sudo", "froloth-remote", "kc-secret"]
     public static let host = "pair"
 
     public static func encode(_ payload: PairingInvitePayload) throws -> String {
@@ -269,7 +269,7 @@ public struct PairingFAQItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Canonical Korean pairing help guide shared by `KCSecretMac` and `KCSecretIOS`.
+/// Canonical Korean pairing help guide shared by `RemoteSudo` Mac and iOS apps.
 public enum PairingHelpGuide {
     public static let title = "Mac ↔ iPhone 페어링 가이드"
     public static let subtitle = "별도 문서 없이 30초 안에 안전한 E2EE 기기 연결을 마칠 수 있습니다."
@@ -278,21 +278,21 @@ public enum PairingHelpGuide {
         PairingHelpStep(
             number: 1,
             title: "Mac 준비",
-            detail: "KCSecretMac을 실행하고 설정에서 Swiftail 노드를 시작하세요. 최초 1회 표시되는 Tailscale 로그인 링크로 본인 계정에 로그인합니다.",
+            detail: "Mac에서 RemoteSudo를 실행하고 설정에서 Swiftail 노드를 시작하세요. 최초 1회 표시되는 Tailscale 로그인 링크로 본인 계정에 로그인합니다.",
             tip: "로그인 완료 후 MagicDNS 주소가 표시되면 준비 끝입니다.",
             systemImage: "laptopcomputer"
         ),
         PairingHelpStep(
             number: 2,
             title: "초대 생성 (Mac)",
-            detail: "KCSecretMac 설정의 iPhone 페어링 섹션에서 [페어링 QR / 초대 링크 생성]을 누르고 화면의 6자리 SAS 코드를 확인하세요.",
+            detail: "Mac RemoteSudo 설정의 iPhone 페어링 섹션에서 [페어링 QR / 초대 링크 생성]을 누르고 화면의 6자리 SAS 코드를 확인하세요.",
             tip: "초대 코드는 보안을 위해 5분 뒤 자동 만료됩니다.",
             systemImage: "qrcode"
         ),
         PairingHelpStep(
             number: 3,
             title: "iPhone 연결",
-            detail: "KCSecretIOS의 페어링 탭에서 [QR 코드 스캔]으로 Mac 화면을 비추거나, [클립보드에서 붙여넣기]로 초대 링크를 입력하세요.",
+            detail: "iPhone RemoteSudo 앱의 Mac 연결 화면에서 [QR 코드 스캔]으로 Mac 화면을 비추거나, [클립보드 붙여넣기]로 초대 링크를 입력하세요.",
             tip: "Mac에서 [초대 링크 복사]를 누르면 AirDrop이나 유니버설 클립보드로 iPhone에 바로 붙여넣을 수 있습니다.",
             systemImage: "iphone.and.arrow.forward"
         ),
@@ -309,19 +309,19 @@ public enum PairingHelpGuide {
         PairingFAQItem(
             id: "tailnet-account",
             question: "연결이 되지 않거나 Mac을 찾을 수 없어요.",
-            answer: "Mac의 Swiftail 노드와 iPhone이 같은 Tailscale 계정(Tailnet)에 연결되어 있는지 확인하세요. KCSecretMac 설정에서 Swiftail 상태가 'running'인지도 함께 점검해 주세요.",
+            answer: "Mac의 Swiftail 노드와 iPhone이 같은 Tailscale 계정(Tailnet)에 연결되어 있는지 확인하세요. Mac RemoteSudo 설정에서 Swiftail 상태가 'running'인지도 함께 점검해 주세요.",
             systemImage: "network"
         ),
         PairingFAQItem(
             id: "camera-denied",
             question: "카메라 권한을 거부했거나 QR 스캔이 어려워요.",
-            answer: "카메라 없이도 페어링할 수 있습니다. Mac에서 [초대 링크 복사]를 누른 뒤 유니버설 클립보드나 AirDrop으로 iPhone에 전달하고, KCSecretIOS의 [클립보드에서 붙여넣기] 버튼을 눌러주세요. 필요하면 iOS 설정 > KCSecretIOS에서 카메라 권한을 다시 켤 수 있습니다.",
+            answer: "카메라 없이도 페어링할 수 있습니다. Mac에서 [초대 링크 복사]를 누른 뒤 유니버설 클립보드나 AirDrop으로 iPhone에 전달하고, iPhone RemoteSudo 앱의 [클립보드 붙여넣기] 버튼을 눌러주세요. 필요하면 iOS 설정 > RemoteSudo에서 카메라 권한을 다시 켤 수 있습니다.",
             systemImage: "camera.metering.unknown"
         ),
         PairingFAQItem(
             id: "invite-expired",
             question: "초대 코드가 만료되었다고 나와요.",
-            answer: "초대 링크는 보안을 위해 5분 동안만 유효합니다. Mac의 KCSecretMac 설정에서 [초대 재생성] 버튼을 눌러 새 QR 코드와 6자리 SAS 코드를 발급받은 뒤 다시 진행하세요.",
+            answer: "초대 링크는 보안을 위해 5분 동안만 유효합니다. Mac의 RemoteSudo 설정에서 [초대 재생성] 버튼을 눌러 새 QR 코드와 6자리 SAS 코드를 발급받은 뒤 다시 진행하세요.",
             systemImage: "clock.arrow.circlepath"
         ),
     ]
