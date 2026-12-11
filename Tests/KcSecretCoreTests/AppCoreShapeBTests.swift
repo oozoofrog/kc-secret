@@ -1150,4 +1150,6 @@ private final class ShapeBTestTransport: CloudKitApprovalRelayTransport, @unchec
         if failTrustedDeviceFetch { throw ShapeBFixtureError.rejected }
         return try relay.fetchTrustedDevices()
     }
+
+    func deleteTrustedDevice(deviceID: UUID) throws { try relay.deleteTrustedDevice(deviceID: deviceID) }
 }

@@ -484,6 +484,15 @@ struct PhaseCV3HybridOrchestratorTests {
         #expect(discovered.count == 2)
         #expect(Set(discovered.map(\.deviceID)) == Set([iosID, watchID]))
 
+        try relay.deleteTrustedDevice(deviceID: watchID)
+        try relay.deleteTrustedDevice(deviceID: UUID())
+        #expect(try relay.fetchTrustedDevices().map(\.deviceID) == [iosID])
+        try relay.publishTrustedDevice(DeviceKeyDescriptor(
+            deviceID: watchID,
+            deviceName: "Apple Watch",
+            publicKeyX963: try watchKey.publicKeyX963()
+        ))
+
         final class FlagBox: @unchecked Sendable {
             var useCloudKit = false
         }

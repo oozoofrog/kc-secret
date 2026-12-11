@@ -4,15 +4,17 @@ import KcSecretProtocol
 import KcSecretStorage
 import Security
 
-/// Shares non-secret local device identity (`deviceID`) and `DeviceSettings` between
-/// the main iOS app and its notification extensions via the shared Data Protection Keychain
-/// Access Group (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, non-synchronizable).
+/// Keeps the local device identity (`deviceID`), `DeviceSettings`, and an optional software signing key
+/// in the shared Data Protection Keychain Access Group (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`,
+/// non-synchronizable). Unlike per-bundle `UserDefaults`, these values survive bundle ID renames and are
+/// readable by the app's extensions.
 public struct SharedDeviceIdentityStore: Sendable {
     public let service: String
     public let accessGroup: String?
 
     private static let deviceIDAccount = "local_device_id"
     private static let settingsAccount = "local_device_settings"
+    private static let signingKeyAccount = "local_device_signing_key_p256"
 
     public init(
         service: String = "\(KcSecretServiceDefaults.resolvedService()).device-identity",
@@ -33,6 +35,27 @@ public struct SharedDeviceIdentityStore: Sendable {
     @discardableResult
     public func saveDeviceID(_ id: UUID) -> Bool {
         writeData(Data(id.uuidString.utf8), account: Self.deviceIDAccount)
+    }
+
+    /// Returns the Keychain device ID, else migrates `defaults[legacyKey]`, else creates a new ID.
+    /// The result is written back to both stores so older builds keep reading the same ID.
+    public func resolveDeviceID(migratingFrom defaults: UserDefaults, legacyKey: String) -> UUID {
+        let id = loadDeviceID()
+            ?? defaults.string(forKey: legacyKey).flatMap(UUID.init(uuidString:))
+            ?? UUID()
+        if loadDeviceID() != id { saveDeviceID(id) }
+        defaults.set(id.uuidString, forKey: legacyKey)
+        return id
+    }
+
+    /// Raw P-256 signing key for devices without a Secure Enclave-backed signer (the Mac app).
+    public func loadSigningKeyRaw() -> Data? {
+        readData(account: Self.signingKeyAccount)
+    }
+
+    @discardableResult
+    public func saveSigningKeyRaw(_ raw: Data) -> Bool {
+        writeData(raw, account: Self.signingKeyAccount)
     }
 
     public func loadDeviceSettings() -> DeviceSettings? {

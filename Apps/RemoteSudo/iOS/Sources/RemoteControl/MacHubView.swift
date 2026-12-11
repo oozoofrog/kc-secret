@@ -34,7 +34,7 @@ struct MacHubView: View {
     @State private var editorRequest: MacEditorRequest?
     @State private var recoveryRequest: MacRecoveryRequest?
     @State private var activeSessionProfile: RemoteHostProfile?
-    @State private var pendingDeletion: RemoteHostProfile?
+    @State private var pendingDeletion: PairedMacEntry?
     @State private var showingSettings = false
     @State private var connectStartsWithScanner = false
 
@@ -96,18 +96,18 @@ struct MacHubView: View {
                 )
             }
             .confirmationDialog(
-                "\(pendingDeletion?.displayTitle ?? "Mac") 삭제",
+                pendingDeletion.map(deletionTitle) ?? "Mac 삭제",
                 isPresented: Binding(
                     get: { pendingDeletion != nil },
                     set: { if !$0 { pendingDeletion = nil } }
                 ),
                 titleVisibility: .visible,
                 presenting: pendingDeletion
-            ) { profile in
-                Button("삭제", role: .destructive) { hosts.delete(profile) }
+            ) { entry in
+                Button("삭제", role: .destructive) { Task { await model.deleteMac(entry) } }
                 Button("취소", role: .cancel) {}
-            } message: { profile in
-                Text(deletionMessage(for: profile))
+            } message: { entry in
+                Text(deletionMessage(for: entry))
             }
             .task(id: model.macEntries.map(\.id)) { probeUncheckedMacs() }
         }
@@ -255,7 +255,7 @@ struct MacHubView: View {
                     editDraft(for: entry)
                 }
             },
-            delete: entry.profile.map { profile -> () -> Void in { pendingDeletion = profile } },
+            delete: { pendingDeletion = entry },
             showGuide: {
                 guard let profile = entry.profile else { return editDraft(for: entry) }
                 let kind: MacRecoveryRequest.Kind = status(for: entry) == .screenSharingOff ? .screenSharingOff : .offline
@@ -329,10 +329,18 @@ struct MacHubView: View {
         }
     }
 
-    private func deletionMessage(for profile: RemoteHostProfile) -> String {
-        var text = "‘\(profile.displayTitle)’ 연결 정보와 이 기기 Keychain에 저장된 암호를 삭제합니다."
-        if profile.pairedDeviceID != nil {
-            text += " 페어링된 Mac은 다음 동기화 때 다시 나타날 수 있습니다."
+    /// Carries the short device ID; the dialog may anchor away from the card being deleted.
+    private func deletionTitle(for entry: PairedMacEntry) -> String {
+        guard let id = entry.device?.deviceID ?? entry.profile?.pairedDeviceID else { return "\(entry.title) 삭제" }
+        return "\(entry.title) (\(String(id.uuidString.prefix(8)))) 삭제"
+    }
+
+    private func deletionMessage(for entry: PairedMacEntry) -> String {
+        var text = entry.profile == nil
+            ? "‘\(entry.title)’을(를) 내 Mac 목록에서 삭제합니다."
+            : "‘\(entry.title)’ 연결 정보와 이 기기 Keychain에 저장된 암호를 삭제합니다."
+        if entry.isPaired {
+            text += " iCloud 신뢰 기기 목록에서도 지웁니다. 그 Mac에서 RemoteSudo를 다시 실행하면 다시 나타납니다."
         }
         return text
     }
@@ -411,6 +419,11 @@ struct MacCardView: View {
         .accessibilityLabel("\(entry.title), \(status.pillTitle)")
     }
 
+    private var shortIDSuffix: String {
+        guard let id = entry.device?.deviceID ?? entry.profile?.pairedDeviceID else { return "" }
+        return " (\(String(id.uuidString.prefix(8))))"
+    }
+
     private var isReachable: Bool {
         if case .reachable = status { return true }
         return false
@@ -430,7 +443,16 @@ struct MacCardView: View {
                 Text(endpointText)
                     .font(DesignTokens.Typography.captionMono)
                     .foregroundStyle(DesignTokens.Colors.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                     .textSelection(.enabled)
+                // Tells apart two cards for the same Mac name (e.g. an old and a new device ID).
+                if let pairedID = entry.device?.deviceID ?? entry.profile?.pairedDeviceID {
+                    Text("기기 ID \(String(pairedID.uuidString.prefix(8)))")
+                        .font(DesignTokens.Typography.captionMono)
+                        .foregroundStyle(DesignTokens.Colors.textSecondary)
+                        .accessibilityLabel("기기 아이디 \(String(pairedID.uuidString.prefix(8)))")
+                }
             }
 
             Spacer(minLength: DesignTokens.Spacing.sm)
@@ -446,7 +468,9 @@ struct MacCardView: View {
                     .font(DesignTokens.Typography.title)
                     .frame(minWidth: IOSLayout.minTapTarget, minHeight: IOSLayout.minTapTarget)
             }
-            .accessibilityLabel("\(entry.title) 추가 작업")
+            // Includes the short device ID: two cards can share a Mac name (old and new identity).
+            .accessibilityLabel("\(entry.title)\(shortIDSuffix) 추가 작업")
+            .accessibilityIdentifier("mac-card-more-\(entry.id.uuidString)")
         }
     }
 

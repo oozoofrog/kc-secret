@@ -25,7 +25,7 @@ struct DevicesAndSettingsTab: View {
     @ScaledMetric(relativeTo: .title2) private var heroBadgeSize: CGFloat = 48
     @ScaledMetric(relativeTo: .body) private var deviceIconWidth: CGFloat = 22
     @ScaledMetric(relativeTo: .body) private var pickerWidth: CGFloat = 100
-    @ScaledMetric(relativeTo: .body) private var peerNameWidth: CGFloat = 110
+    @ScaledMetric(relativeTo: .body) private var peerNameWidth: CGFloat = 220
     @ScaledMetric(relativeTo: .body) private var qrSize: CGFloat = 150
 
     private var status: MacCloudKitStatusSummary { model.cloudKitStatus }
@@ -81,7 +81,7 @@ struct DevicesAndSettingsTab: View {
             }
             Button("취소", role: .cancel) { pendingRemoveDevice = nil }
         } message: {
-            Text("제거된 기기는 다시 CloudKit 동기화를 실행할 때까지 원격 승인에 사용할 수 없습니다.")
+            Text("이 Mac과 iCloud 신뢰 기기 목록에서 함께 삭제합니다. 그 기기에서 RemoteSudo를 다시 실행하면 다시 등록됩니다.")
         }
         .alert(
             "'\(pendingDeletePasskey?.label ?? "")' 패스키를 삭제할까요?",
@@ -670,11 +670,14 @@ struct DevicesAndSettingsTab: View {
 
     private var manualPeerEntry: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                TextField("기기 이름", text: $peerDeviceName)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: peerNameWidth, maxWidth: peerNameWidth)
-                TextField("상대 기기 P-256 공개키 (Base64)", text: $peerPublicKeyB64)
+            // Inside a grouped `Form`, a titled TextField renders its title as a wrapping row label.
+            TextField("기기 이름", text: $peerDeviceName, prompt: Text("기기 이름"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: peerNameWidth)
+            HStack(spacing: 8) {
+                TextField("상대 기기 공개키", text: $peerPublicKeyB64, prompt: Text("상대 기기 P-256 공개키 (Base64)"))
+                    .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                 Button("코드 확인") {
                     model.stageManualPeer(deviceName: peerDeviceName, rawPublicKey: peerPublicKeyB64)

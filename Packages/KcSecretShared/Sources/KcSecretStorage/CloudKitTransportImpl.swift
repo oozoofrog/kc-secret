@@ -42,6 +42,9 @@ public protocol CloudKitApprovalRelayTransport: CloudKitEnvelopeTransport, Senda
     func registerSilentSubscriptions() throws
     func publishTrustedDevice(_ descriptor: DeviceKeyDescriptor) throws
     func fetchTrustedDevices() throws -> [DeviceKeyDescriptor]
+    /// Removes the `TrustedDeviceKey` record so the device stops reappearing on every sync.
+    /// Deleting a record that does not exist succeeds.
+    func deleteTrustedDevice(deviceID: UUID) throws
 }
 
 /// Deterministic offline/OSS CloudKit Private DB test double enforcing exact `ifServerRecordUnchanged` CAS.
@@ -171,6 +174,12 @@ public final class InMemoryCloudKitTransport: CloudKitApprovalRelayTransport, @u
         lock.lock()
         defer { lock.unlock() }
         return Array(trustedDevices.values)
+    }
+
+    public func deleteTrustedDevice(deviceID: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        trustedDevices[deviceID] = nil
     }
 }
 
@@ -395,7 +404,7 @@ public final class CloudKitPrivateDatabaseTransport: CloudKitApprovalRelayTransp
         let alertSub = CKRecordZoneSubscription(zoneID: Self.relayZoneID, subscriptionID: alertSubID)
         alertSub.recordType = "ApprovalRelayRequest"
         let alertInfo = CKSubscription.NotificationInfo()
-        alertInfo.title = "kc-secret 승인 요청"
+        alertInfo.title = "RemoteSudo 승인 요청"
         alertInfo.alertBody = "Mac에서 보안 키 접근 승인을 요청했습니다. 눌러서 확인하세요."
         alertInfo.soundName = "default"
         alertInfo.category = "KC_SECRET_APPROVAL"
@@ -468,6 +477,32 @@ public final class CloudKitPrivateDatabaseTransport: CloudKitApprovalRelayTransp
         return records.compactMap { rec in
             guard let data = rec["payload"] as? Data else { return nil }
             return try? dec.decode(DeviceKeyDescriptor.self, from: data)
+        }
+    }
+
+    public func deleteTrustedDevice(deviceID: UUID) throws {
+        try ensureZonesIfNeeded()
+        let recID = CKRecord.ID(recordName: "dev-\(deviceID.uuidString)", zoneID: Self.relayZoneID)
+        let op = CKModifyRecordsOperation(recordsToSave: nil, recordIDsToDelete: [recID])
+        final class Box: @unchecked Sendable { var error: Error? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        op.modifyRecordsResultBlock = { result in
+            if case let .failure(err) = result { box.error = err }
+            sem.signal()
+        }
+        database.add(op)
+        guard sem.wait(timeout: .now() + 20) == .success else {
+            op.cancel()
+            throw CloudKitTransportError.unavailable("CloudKit did not confirm the device deletion.")
+        }
+        if let ckErr = box.error as? CKError {
+            let missing = ckErr.code == .unknownItem
+                || ckErr.partialErrorsByItemID?.values.allSatisfy { ($0 as? CKError)?.code == .unknownItem } == true
+            if missing { return }
+        }
+        if let err = box.error {
+            throw CloudKitTransportError.unavailable(err.localizedDescription)
         }
     }
 

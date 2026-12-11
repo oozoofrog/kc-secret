@@ -1,4 +1,5 @@
 import KcSecretAppCore
+import KcSecretCrypto
 import KcSecretDesign
 import KcSecretDomain
 import KcSecretProtocol
@@ -38,7 +39,8 @@ struct StatusBannerView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: DesignTokens.Spacing.rowGap) {
+        // Centered so a one-line message lines up with the 44 pt close button instead of hugging the top.
+        HStack(alignment: .center, spacing: DesignTokens.Spacing.rowGap) {
             Label {
                 Text(text)
                     .foregroundStyle(DesignTokens.Colors.textPrimary)
@@ -1089,6 +1091,7 @@ struct IOSDeviceSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingHelp = false
     @State private var confirmingDisconnect = false
+    @State private var pendingDeviceRemoval: DeviceKeyDescriptor?
 
     var body: some View {
         NavigationStack {
@@ -1098,6 +1101,8 @@ struct IOSDeviceSettingsView: View {
                 if let status = model.core.status.current {
                     StatusBannerView(status, onDismiss: model.core.status.dismiss)
                 }
+
+                registeredDevicesSection
 
                 if let name = model.pairedMacName {
                     Section("수동 QR 연결") {
@@ -1225,9 +1230,67 @@ struct IOSDeviceSettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private var registeredDevicesSection: some View {
+        let devices = model.registeredRemoteDevices
+        if model.cloudKitSyncEnabled, !devices.isEmpty {
+            Section {
+                ForEach(devices, id: \.deviceID) { device in
+                    let shortID = String(device.deviceID.uuidString.prefix(8))
+                    HStack(spacing: DesignTokens.Spacing.md) {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                            Text(device.deviceName)
+                                .foregroundStyle(DesignTokens.Colors.textPrimary)
+                            Text("ID \(shortID) · 등록 \(device.pairedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(DesignTokens.Typography.captionMono)
+                                .foregroundStyle(DesignTokens.Colors.textSecondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        Spacer(minLength: DesignTokens.Spacing.sm)
+                        Button(role: .destructive) {
+                            pendingDeviceRemoval = device
+                        } label: {
+                            Image(systemName: "trash")
+                                .frame(minWidth: IOSLayout.minTapTarget, minHeight: IOSLayout.minTapTarget)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("\(device.deviceName) (\(shortID)) 삭제")
+                        .accessibilityIdentifier("registered-device-delete-\(device.deviceID.uuidString)")
+                    }
+                    .swipeActions {
+                        Button("삭제", role: .destructive) { pendingDeviceRemoval = device }
+                    }
+                    .contextMenu {
+                        Button("삭제", systemImage: "trash", role: .destructive) { pendingDeviceRemoval = device }
+                    }
+                }
+            } header: {
+                Text("등록된 다른 기기 · \(devices.count)")
+            } footer: {
+                Text("더 이상 쓰지 않는 기기는 휴지통 버튼으로 삭제하세요. 그 기기에서 RemoteSudo를 다시 실행하면 다시 등록됩니다.")
+            }
+            .confirmationDialog(
+                pendingDeviceRemoval.map { "\($0.deviceName) (\(String($0.deviceID.uuidString.prefix(8)))) 삭제" } ?? "기기 삭제",
+                isPresented: Binding(
+                    get: { pendingDeviceRemoval != nil },
+                    set: { if !$0 { pendingDeviceRemoval = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: pendingDeviceRemoval
+            ) { device in
+                Button("삭제", role: .destructive) {
+                    Task { await model.removeTrustedDevice(device.deviceID, name: device.deviceName) }
+                }
+                Button("취소", role: .cancel) {}
+            } message: { device in
+                Text("‘\(device.deviceName)’을(를) iCloud 신뢰 기기 목록에서 삭제합니다. 그 기기는 더 이상 승인 요청을 받지 않으며, Mac이면 내 Mac 카드도 함께 지웁니다.")
+            }
+        }
+    }
+
     private var registeredDevices: String {
         guard let outcome = model.core.sync.lastOutcome, !outcome.skippedBecauseDisabled else { return "확인 전" }
-        return (["이 기기"] + outcome.discoveredDevices.map(\.deviceName)).joined(separator: ", ")
+        return (["이 기기"] + model.registeredRemoteDevices.map(\.deviceName)).joined(separator: ", ")
     }
 
     private var lastSyncTime: String {

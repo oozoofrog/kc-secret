@@ -90,14 +90,13 @@ final class KCSecretMacAppModel: ObservableObject {
     private static let periodicPullInterval: TimeInterval = 300
 
     init() {
-        let defaults = UserDefaults.standard
-        let deviceID: UUID
-        if let raw = defaults.string(forKey: DefaultsKey.localMacDeviceID), let id = UUID(uuidString: raw) {
-            deviceID = id
-        } else {
-            deviceID = UUID()
-            defaults.set(deviceID.uuidString, forKey: DefaultsKey.localMacDeviceID)
-        }
+        // The Keychain copy survives bundle ID renames; per-bundle defaults alone produced a second Mac identity.
+        let identityStore = SharedDeviceIdentityStore()
+        let deviceID = identityStore.resolveDeviceID(
+            migratingFrom: .standard,
+            legacyKey: DefaultsKey.localMacDeviceID
+        )
+        let signingKey = Self.loadOrCreateSigningKey(in: identityStore)
 
         let settingsStore = MacDeviceSettingsStore()
         let loadedSettings = settingsStore.load()
@@ -127,7 +126,7 @@ final class KCSecretMacAppModel: ObservableObject {
             id: deviceID,
             name: hostName,
             deviceClass: .mac,
-            signer: SoftwareDeviceKeyProvider(),
+            signer: SoftwareDeviceKeyProvider(privateKey: signingKey),
             remoteEndpointProvider: { endpointCache.current }
         )
         let orchestrator = HybridApprovalOrchestrator(
@@ -385,8 +384,8 @@ final class KCSecretMacAppModel: ObservableObject {
         if let completed = core.sync.lastCompletedAt, completed != lastProcessedSyncCompletion {
             lastProcessedSyncCompletion = completed
             // The daemon's approval orchestrator verifies against `deviceKeyStore`; keep it fed from CloudKit discovery.
-            for device in core.sync.lastOutcome?.discoveredDevices ?? [] where device.deviceID != localDeviceID {
-                deviceKeyStore.save(device)
+            if let outcome = core.sync.lastOutcome, !outcome.skippedBecauseDisabled {
+                applyDiscoveredDevices(outcome.discoveredDevices.filter { $0.deviceID != localDeviceID })
             }
             refresh(reloadVault: false)
         }
@@ -862,10 +861,62 @@ final class KCSecretMacAppModel: ObservableObject {
         }
     }
 
+    /// Persisted P-256 key so the published public key stays stable across launches.
+    private static func loadOrCreateSigningKey(in store: SharedDeviceIdentityStore) -> P256.Signing.PrivateKey {
+        if let raw = store.loadSigningKeyRaw(), let key = try? P256.Signing.PrivateKey(rawRepresentation: raw) {
+            return key
+        }
+        let key = P256.Signing.PrivateKey()
+        store.saveSigningKeyRaw(key.rawRepresentation)
+        return key
+    }
+
+    /// Removes the device locally and from CloudKit; local-only removal came back on the next sync.
     func removePairedDevice(_ device: DeviceKeyDescriptor) {
         _ = deviceKeyStore.delete(deviceID: device.deviceID)
+        forgetCloudKitDeviceID(device.deviceID)
         refresh(reloadVault: false)
-        setBanner(.info, "'\(device.deviceName)' 기기 등록을 해제했습니다.")
+        guard let transport = core.transportSelector.activeTransport() else {
+            setBanner(.info, "'\(device.deviceName)' 기기를 이 Mac에서 해제했습니다. iCloud 동기화가 꺼져 있어 다른 기기 목록에는 남아 있습니다.")
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await core.trustedDirectory.removeDevice(device.deviceID, via: transport)
+                setBanner(.info, "'\(device.deviceName)' 기기를 신뢰 기기 목록과 iCloud에서 삭제했습니다.")
+            } catch {
+                setBanner(.error, "'\(device.deviceName)' 기기를 iCloud에서 삭제하지 못했습니다. 다음 동기화 때 다시 나타날 수 있습니다. \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // MARK: CloudKit device pruning
+
+    private static let cloudKitDeviceIDsKey = "io.kc-secret.mac.cloudkit-device-ids.v1"
+
+    /// IDs last seen in CloudKit. Only these are pruned when they vanish, so manual QR pairings stay.
+    private var cloudKitDeviceIDs: Set<UUID> {
+        get {
+            Set((UserDefaults.standard.stringArray(forKey: Self.cloudKitDeviceIDsKey) ?? []).compactMap(UUID.init(uuidString:)))
+        }
+        set {
+            UserDefaults.standard.set(newValue.map(\.uuidString).sorted(), forKey: Self.cloudKitDeviceIDsKey)
+        }
+    }
+
+    private func forgetCloudKitDeviceID(_ id: UUID) {
+        cloudKitDeviceIDs.remove(id)
+    }
+
+    /// Mirrors a complete CloudKit device list into `deviceKeyStore`, dropping devices deleted elsewhere.
+    private func applyDiscoveredDevices(_ devices: [DeviceKeyDescriptor]) {
+        let current = Set(devices.map(\.deviceID))
+        for staleID in cloudKitDeviceIDs.subtracting(current) {
+            deviceKeyStore.delete(deviceID: staleID)
+        }
+        for device in devices { deviceKeyStore.save(device) }
+        cloudKitDeviceIDs = current
     }
 
     // MARK: - Remote approvals (core.inbox) and proxy auth (core.proxyAuth)
@@ -888,7 +939,7 @@ final class KCSecretMacAppModel: ObservableObject {
                     let devices = try await core.trustedDirectory.discoverRemoteDevices(
                         excluding: localDeviceID, via: transport
                     )
-                    for device in devices { deviceKeyStore.save(device) }
+                    applyDiscoveredDevices(devices)
                     discoveredCount = devices.count
                     pairedDevices = deviceKeyStore.list().filter { $0.deviceID != localDeviceID }
                 }
@@ -1268,6 +1319,10 @@ struct KCSecretMacApp: App {
             Label(
                 model.pendingApprovalCount == 0 ? "RemoteSudo" : "RemoteSudo (\(model.pendingApprovalCount))",
                 systemImage: model.pendingApprovalCount == 0 ? "key.fill" : "exclamationmark.shield.fill"
+            )
+            // Without this, VoiceOver reads the `key.fill` symbol name ("Passwords").
+            .accessibilityLabel(
+                model.pendingApprovalCount == 0 ? "RemoteSudo" : "RemoteSudo, 승인 대기 \(model.pendingApprovalCount)건"
             )
             // Idempotent fallback in case the delegate instance was not reachable during `init()`.
             .onAppear { appDelegate.attach(model) }

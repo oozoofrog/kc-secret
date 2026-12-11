@@ -145,13 +145,10 @@ final class KCSecretWatchModel {
     private var lastDecisions: [UUID: RemoteApprovalAction] = [:]
 
     init() {
-        let defaults = UserDefaults.standard
-        let deviceIDKey = "kc_secret.watch.device_id"
-        let storedID = defaults.string(forKey: deviceIDKey).flatMap { UUID(uuidString: $0) }
-        let id = storedID ?? UUID()
-        if storedID == nil { defaults.set(id.uuidString, forKey: deviceIDKey) }
-
         let group = KeychainMasterKeyringStore.resolveAccessGroup()
+        // Keychain-backed so a bundle ID rename does not register the Watch as a new device.
+        let id = SharedDeviceIdentityStore(accessGroup: group)
+            .resolveDeviceID(migratingFrom: .standard, legacyKey: "kc_secret.watch.device_id")
         let keyring = KeychainMasterKeyringStore(accessGroup: group, allowLocalOSSFallback: true)
         #if targetEnvironment(simulator)
         let signer = SecureEnclaveDeviceKeyProvider(accessGroup: group, allowSoftwareFallback: true)

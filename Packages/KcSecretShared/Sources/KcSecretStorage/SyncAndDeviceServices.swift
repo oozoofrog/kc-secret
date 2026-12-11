@@ -82,6 +82,16 @@ public actor TrustedDeviceDirectory {
     ) throws -> [DeviceKeyDescriptor] {
         try transport.fetchTrustedDevices().filter { $0.deviceID != localDeviceID }
     }
+
+    /// Deletes a device from the shared CloudKit directory. A still-running device publishes itself
+    /// again on its next session, so this is meant for stale or retired devices.
+    public func removeDevice(
+        _ deviceID: UUID,
+        via transport: any CloudKitApprovalRelayTransport
+    ) throws {
+        try transport.deleteTrustedDevice(deviceID: deviceID)
+        publishedDescriptors[deviceID] = nil
+    }
 }
 
 public final class RelayTransportSelector: @unchecked Sendable {

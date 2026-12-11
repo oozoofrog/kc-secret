@@ -446,9 +446,15 @@ final class KCSecretIOSAppModel {
 
     /// Reconciles paired Mac descriptors into `RemoteHostRegistry` whenever trusted devices change.
     func reconcilePairedMacs(_ devices: [DeviceKeyDescriptor]) {
-        let macs = devices.filter(PairedMacProfileReconciler.isPairedMac)
-        // Skip redundant registry writes when several sync paths report the same device set.
-        guard macs != lastReconciledMacs else { return }
+        let macs = devices.filter { PairedMacProfileReconciler.isPairedMac($0) && !removedDeviceIDs.contains($0.deviceID) }
+        // Skip redundant registry writes when several sync paths report the same device set,
+        // unless a routable Mac lost its saved profile (it would otherwise stay "주소 미확인").
+        let linkedIDs = Set(remoteHosts.profiles.compactMap(\.pairedDeviceID))
+        let missingProfile = macs.contains { mac in
+            !linkedIDs.contains(mac.deviceID)
+                && !(mac.remoteEndpoint?.preferredHost?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        }
+        guard macs != lastReconciledMacs || missingProfile else { return }
         lastReconciledMacs = macs
         if macs != pairedMacDevices {
             pairedMacDevices = macs
@@ -459,6 +465,61 @@ final class KCSecretIOSAppModel {
         remoteHosts.reconcile(pairedDevices: macs)
         if selectedMacID == nil || !macEntries.contains(where: { $0.id == selectedMacID }) {
             selectedMacID = macEntries.first?.id
+        }
+    }
+
+    /// Devices deleted on this device; hidden until a sync no longer returns them.
+    private(set) var removedDeviceIDs: Set<UUID> = []
+
+    /// Other devices from the last CloudKit sync, for the settings device list.
+    var registeredRemoteDevices: [DeviceKeyDescriptor] {
+        guard let outcome = core.sync.lastOutcome, !outcome.skippedBecauseDisabled else { return [] }
+        return outcome.discoveredDevices
+            .filter { $0.deviceID != deviceID && !removedDeviceIDs.contains($0.deviceID) }
+            .sorted { $0.deviceName.localizedStandardCompare($1.deviceName) == .orderedAscending }
+    }
+
+    /// `내 Mac` delete: removes the saved host and the paired Mac itself, including its CloudKit record.
+    /// Deleting only the host left a profile-less card that could no longer be deleted.
+    func deleteMac(_ entry: PairedMacEntry) async {
+        if let profile = entry.profile {
+            remoteHosts.delete(profile)
+        }
+        guard let pairedID = entry.device?.deviceID ?? entry.profile?.pairedDeviceID else {
+            core.status.post(.info, "‘\(entry.title)’ 연결 정보를 삭제했습니다.")
+            return
+        }
+        await removeTrustedDevice(pairedID, name: entry.title)
+    }
+
+    /// Deletes a remote device from CloudKit and from every local list that mirrors it.
+    func removeTrustedDevice(_ id: UUID, name: String) async {
+        guard id != deviceID else { return }
+        removedDeviceIDs.insert(id)
+        if pairedMacDevices.contains(where: { $0.deviceID == id }) {
+            pairedMacDevices.removeAll { $0.deviceID == id }
+            if let data = try? JSONEncoder().encode(pairedMacDevices) {
+                defaults.set(data, forKey: DefaultsKey.pairedMacDescriptors)
+            }
+        }
+        for profile in remoteHosts.profiles where profile.pairedDeviceID == id {
+            remoteHosts.delete(profile)
+        }
+        lastReconciledMacs = nil
+        if let selectedMacID, !macEntries.contains(where: { $0.id == selectedMacID }) {
+            self.selectedMacID = macEntries.first?.id
+        }
+
+        guard let transport = core.transportSelector.activeTransport() else {
+            core.status.post(.info, "‘\(name)’을(를) 이 기기에서 삭제했습니다. iCloud 동기화가 꺼져 있어 다른 기기에는 남아 있습니다.")
+            return
+        }
+        do {
+            try await core.trustedDirectory.removeDevice(id, via: transport)
+            core.status.post(.success, "‘\(name)’을(를) 신뢰 기기 목록과 iCloud에서 삭제했습니다.")
+        } catch {
+            removedDeviceIDs.remove(id)
+            core.status.post(.error, "‘\(name)’을(를) iCloud에서 삭제하지 못했습니다. 다음 동기화 때 다시 나타날 수 있습니다. \(error.localizedDescription)")
         }
     }
 
@@ -537,6 +598,8 @@ final class KCSecretIOSAppModel {
         do {
             let outcome = try await core.sync.request(trigger)
             guard !outcome.skippedBecauseDisabled else { return .noData }
+            // Keep hiding a deleted device until CloudKit stops returning it (an in-flight sync may predate the delete).
+            removedDeviceIDs.formIntersection(outcome.discoveredDevices.map(\.deviceID))
             reconcilePairedMacs(outcome.discoveredDevices)
             return outcome.receivedCount > 0 ? .newData : .noData
         } catch {
