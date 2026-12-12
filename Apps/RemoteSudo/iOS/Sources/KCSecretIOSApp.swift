@@ -8,6 +8,7 @@ import KcSecretProtocol
 import KcSecretStorage
 import LocalAuthentication
 import Observation
+import OSLog
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -324,6 +325,9 @@ final class KCSecretIOSAppModel {
     @ObservationIgnored private var pairingDeliveryTask: Task<Void, Never>?
     var pairingErrorMessage: String?
     private(set) var isConfirmingPairing = false
+    /// A Mac connection another device is handing over (scanned `remote-sudo://share#…`).
+    private(set) var incomingShare: IncomingMacShare?
+    @ObservationIgnored private var shareReceiveTask: Task<Void, Never>?
     private(set) var pairedMacName: String?
     private(set) var pairedHostDNS: String?
     private(set) var pairedAt: Date?
@@ -703,6 +707,7 @@ final class KCSecretIOSAppModel {
     }
 
     func applyPairingLink(_ rawLink: String) {
+        if MacShareCodec.isShareLink(rawLink) { return receiveMacShare(rawLink) }
         pairingLinkInput = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
         pairingErrorMessage = nil
         parsedInvite = nil
@@ -816,7 +821,95 @@ final class KCSecretIOSAppModel {
         core.status.post(.info, "수동 연결 정보를 삭제했습니다.")
     }
 
+    /// Asks for Face ID / passcode, e.g. before handing a Mac password to another device.
+    func confirmOwner(reason: String) async throws {
+        Logger.macShare.notice("owner check started")
+        do {
+            _ = try await authenticator.authenticate(reason: reason)
+            Logger.macShare.notice("owner check passed")
+        } catch {
+            Logger.macShare.error("owner check failed: \(String(describing: error), privacy: .public)")
+            throw error
+        }
+    }
+
+    /// Receiving side of Mac sharing: shows the code and waits until the sharing device confirms it.
+    func receiveMacShare(_ rawLink: String) {
+        Logger.macShare.notice("receive: share link opened (QR scan or pasted link)")
+        clearPairingDraft()
+        let invite: MacShareInvite
+        do {
+            invite = try MacShareCodec.decode(rawLink)
+        } catch let error as PairingInviteParseError {
+            Logger.macShare.notice("receive: QR rejected: \(String(describing: error), privacy: .public)")
+            if case .expired = error {
+                pairingErrorMessage = "공유 QR이 만료되었습니다. 공유하는 기기에서 새 QR을 만드세요."
+            } else {
+                pairingErrorMessage = "Mac 공유 QR을 읽지 못했습니다. 공유하는 기기에서 새 QR을 만드세요."
+            }
+            return
+        } catch {
+            Logger.macShare.notice("receive: QR unreadable: \(String(describing: error), privacy: .public)")
+            pairingErrorMessage = "Mac 공유 QR을 읽지 못했습니다. \(error.localizedDescription)"
+            return
+        }
+        Logger.macShare.notice("receive: from \(invite.sharerName, privacy: .public) for \(invite.macName, privacy: .public), hosts \(invite.hosts, privacy: .public) port \(invite.port)")
+        let key = Curve25519.KeyAgreement.PrivateKey()
+        incomingShare = IncomingMacShare(
+            invite: invite,
+            code: MacShareExchange.code(
+                sharerKey: invite.sharerKey, receiverKey: key.publicKey.rawRepresentation, shareID: invite.shareID
+            )
+        )
+        let deviceName = deviceName
+        shareReceiveTask = Task { [weak self] in
+            do {
+                let connection = try await MacShareExchange.receive(invite, deviceName: deviceName, receiverPrivateKey: key)
+                guard let self, self.incomingShare?.invite == invite else {
+                    Logger.macShare.notice("receive: connection arrived after this share was cancelled; ignored")
+                    return
+                }
+                guard let saved = self.remoteHosts.saveShared(connection) else {
+                    Logger.macShare.error("receive: saving the connection failed")
+                    self.incomingShare?.failure = self.remoteHosts.lastErrorMessage ?? "받은 연결 정보를 저장하지 못했습니다."
+                    return
+                }
+                Logger.macShare.notice("receive: saved \(saved.displayTitle, privacy: .public) (password included: \(connection.password != nil))")
+                self.incomingShare = nil
+                self.isPresentingMacConnect = false
+                let note = connection.password == nil ? "" : " (접속 암호 포함)"
+                self.core.status.post(.success, "\(invite.sharerName)에서 \(saved.displayTitle) 연결을 받았습니다\(note).")
+            } catch is CancellationError {
+                Logger.macShare.notice("receive: cancelled")
+                return
+            } catch {
+                Logger.macShare.error("receive: failed: \(String(describing: error), privacy: .public)")
+                guard let self, self.incomingShare?.invite == invite else { return }
+                self.incomingShare?.failure = Self.shareReceiveMessage(for: error)
+            }
+        }
+    }
+
+    static func shareReceiveMessage(for error: any Error) -> String {
+        switch error {
+        case let error as MacShareError:
+            return error.description
+        case PairingKeyExchangeError.timedOut:
+            return "공유하는 기기에서 코드를 확인하지 않아 공유가 끝났습니다. 새 QR로 다시 시도하세요."
+        default:
+            return "공유하는 기기에 연결하지 못했습니다. 두 기기가 같은 Wi-Fi나 Tailscale에 연결되어 있는지 확인하세요."
+        }
+    }
+
+    func cancelMacShare() {
+        if incomingShare != nil { Logger.macShare.notice("receive: share cancelled on this device") }
+        shareReceiveTask?.cancel()
+        shareReceiveTask = nil
+        incomingShare = nil
+    }
+
     func clearPairingDraft() {
+        cancelMacShare()
         pairingDeliveryTask?.cancel()
         pairingDeliveryTask = nil
         pairingKeyDelivery = .idle

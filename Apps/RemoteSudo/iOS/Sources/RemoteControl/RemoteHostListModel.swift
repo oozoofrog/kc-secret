@@ -204,6 +204,19 @@ final class RemoteHostListModel {
         }
     }
 
+    /// Saves a Mac connection handed over by another device and returns the stored profile.
+    @discardableResult
+    func saveShared(_ connection: SharedMacConnection) -> RemoteHostProfile? {
+        do {
+            let profile = try PairedMacProfileReconciler.reconcileSharedConnection(connection, registry: registry)
+            reload()
+            return profile
+        } catch {
+            lastErrorMessage = Self.describe(error)
+            return nil
+        }
+    }
+
     /// Vault items the editor can bind to (only populated while the vault is unlocked).
     var vaultKeyCandidates: [String] {
         guard let vault, vault.isUnlocked else { return [] }

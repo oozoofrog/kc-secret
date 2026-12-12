@@ -15,7 +15,9 @@ struct MacConnectPanel: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                    if let invite = model.parsedInvite, let sas = model.pairingSASCode {
+                    if let share = model.incomingShare {
+                        IncomingMacShareCard(share: share, onCancel: model.cancelMacShare)
+                    } else if let invite = model.parsedInvite, let sas = model.pairingSASCode {
                         sasCard(invite: invite, sas: sas)
                     } else {
                         entryCard
@@ -51,7 +53,7 @@ struct MacConnectPanel: View {
             }
             .sheet(isPresented: $showingHelp) { IOSPairingHelpSheetView() }
             .onAppear {
-                if startsWithScanner, model.parsedInvite == nil { showingScanner = true }
+                if startsWithScanner, model.parsedInvite == nil, model.incomingShare == nil { showingScanner = true }
             }
         }
     }
@@ -91,6 +93,7 @@ struct MacConnectPanel: View {
                 .submitLabel(.go)
                 .onSubmit { model.applyPairingLink(model.pairingLinkInput) }
                 .disabled(model.isConfirmingPairing)
+                .accessibilityIdentifier("mac-connect-link-field")
 
             Button("6자리 코드 확인") { model.applyPairingLink(model.pairingLinkInput) }
                 .remoteSudoSecondaryAction()

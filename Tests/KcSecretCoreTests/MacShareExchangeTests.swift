@@ -144,6 +144,39 @@ struct MacShareExchangeTests {
         }
     }
 
+    @Test("Closing the share while the sharer is still deciding ends the receiver's wait at once")
+    func stoppedShareFailsFast() async throws {
+        let (draft, sharerKey) = makeInvite(expiresIn: 120)
+        let listener = SealedFrameListener<MacShareRequest>(invite: draft, sharerPrivateKey: sharerKey) { _ in
+            // The sharer never answers (e.g. its screen was closed during Face ID).
+            try? await Task.sleep(for: .seconds(120))
+            return MacShareReply(accepted: false)
+        }
+        let port = try await listener.start()
+        let invite = MacShareInvite(
+            shareID: draft.shareID, macName: draft.macName, sharerName: draft.sharerName,
+            sharerKey: draft.sharerKey, hosts: ["127.0.0.1"], port: port, expiresAt: draft.expiresAt
+        )
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            listener.stop()
+        }
+        let started = Date()
+        await #expect(throws: (any Error).self) {
+            _ = try await MacShareExchange.receive(invite, deviceName: "iPad", receiverPrivateKey: E2EEChannelCrypto.generateKeyPair())
+        }
+        #expect(Date().timeIntervalSince(started) < 10)
+    }
+
+    @Test("Only addresses another device on the same Wi-Fi or tailnet can reach go into the QR")
+    func shareableAddresses() {
+        #expect(LocalNetworkAddresses.isShareable("172.30.1.19", interface: "en0"))
+        #expect(LocalNetworkAddresses.isShareable("100.121.106.96", interface: "utun4"))
+        #expect(!LocalNetworkAddresses.isShareable("192.0.0.2", interface: "en0"))
+        #expect(!LocalNetworkAddresses.isShareable("10.20.30.40", interface: "pdp_ip0"))
+        #expect(!LocalNetworkAddresses.isShareable("169.254.3.4", interface: "en0"))
+    }
+
     @Test("A received connection updates the same Mac in place and stores its password")
     func receiverMergesIntoExistingProfile() throws {
         let registry = makeRegistry()

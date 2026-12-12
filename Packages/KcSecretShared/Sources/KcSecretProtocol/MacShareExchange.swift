@@ -217,11 +217,18 @@ public enum LocalNetworkAddresses {
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
                               nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let ip = String(cString: host)
-            guard !ip.hasPrefix("169.254."), !local.contains(ip), !tailscale.contains(ip) else { continue }
+            let ip = String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            guard isShareable(ip, interface: String(cString: entry.ifa_name)),
+                  !local.contains(ip), !tailscale.contains(ip) else { continue }
             if RemoteHostAddressClassifier.isTailscaleHost(ip) { tailscale.append(ip) } else { local.append(ip) }
         }
         return local + tailscale
+    }
+
+    /// Cellular (`pdp_ip*`), link-local and 192.0.0.0/24 (cellular 464XLAT) addresses are unreachable from
+    /// another device on the same Wi-Fi; listing them first only makes the receiver wait for each to time out.
+    public static func isShareable(_ ip: String, interface: String) -> Bool {
+        !interface.hasPrefix("pdp_ip") && !ip.hasPrefix("169.254.") && !ip.hasPrefix("192.0.0.")
     }
 }
 

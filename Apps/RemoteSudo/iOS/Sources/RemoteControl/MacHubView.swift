@@ -1,6 +1,7 @@
 import KcSecretAppCore
 import KcSecretDesign
 import KcSecretDomain
+import OSLog
 import RFBKit
 import SwiftUI
 
@@ -35,6 +36,9 @@ struct MacHubView: View {
     @State private var recoveryRequest: MacRecoveryRequest?
     @State private var activeSessionProfile: RemoteHostProfile?
     @State private var pendingDeletion: PairedMacEntry?
+    /// The presented share and the one to stop when its sheet goes away (the item is already nil by then).
+    @State private var shareSession: MacShareSession?
+    @State private var runningShare: MacShareSession?
     @State private var showingSettings = false
     @State private var connectStartsWithScanner = false
 
@@ -86,6 +90,13 @@ struct MacHubView: View {
             }
             .sheet(isPresented: $showingSettings) {
                 IOSDeviceSettingsView(model: model)
+            }
+            .sheet(item: $shareSession, onDismiss: {
+                Logger.macShare.notice("share sheet dismissed; stopping the share")
+                runningShare?.stop()
+                runningShare = nil
+            }) { session in
+                MacShareSheet(session: session)
             }
             .fullScreenCover(item: $activeSessionProfile) { profile in
                 VNCSessionView(
@@ -256,12 +267,21 @@ struct MacHubView: View {
                 }
             },
             delete: { pendingDeletion = entry },
+            share: entry.profile.map { profile in { share(profile) } },
             showGuide: {
                 guard let profile = entry.profile else { return editDraft(for: entry) }
                 let kind: MacRecoveryRequest.Kind = status(for: entry) == .screenSharingOff ? .screenSharingOff : .offline
                 recoveryRequest = MacRecoveryRequest(kind: kind, profile: profile)
             }
         )
+    }
+
+    private func share(_ profile: RemoteHostProfile) {
+        Logger.macShare.notice("user tapped 다른 기기에 공유 for \(profile.displayTitle, privacy: .public)")
+        runningShare?.stop()
+        let session = MacShareSession(profile: profile, model: model)
+        runningShare = session
+        shareSession = session
     }
 
     /// `화면 제어`: connect directly when possible, otherwise route to the matching recovery path.
@@ -355,6 +375,8 @@ struct MacCardActions {
     let cancelProbe: () -> Void
     let edit: () -> Void
     let delete: (() -> Void)?
+    /// `다른 기기에 공유`: only once the Mac has a saved connection to hand over.
+    let share: (() -> Void)?
     let showGuide: () -> Void
 }
 
@@ -459,6 +481,9 @@ struct MacCardView: View {
 
             Menu {
                 Button("편집", systemImage: "pencil", action: actions.edit)
+                if let share = actions.share {
+                    Button("다른 기기에 공유", systemImage: "square.and.arrow.up", action: share)
+                }
                 if let delete = actions.delete {
                     Divider()
                     Button("삭제", systemImage: "trash", role: .destructive, action: delete)
@@ -888,6 +913,9 @@ private struct MacDetailView: View {
             HStack {
                 RemoteSudoStatusPill(summary.title, systemImage: summary.systemImage, tone: summary.tone)
                 Spacer()
+                if let share = actions.share {
+                    Button("공유", action: share).remoteSudoSecondaryAction()
+                }
                 Button("편집", action: actions.edit).remoteSudoSecondaryAction()
             }
         }

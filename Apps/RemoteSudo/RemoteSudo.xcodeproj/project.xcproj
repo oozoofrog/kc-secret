@@ -109,6 +109,7 @@
           "children": [
             { "path": "MacConnectPanel.swift", "target-membership": [ "RemoteSudoIOS/compile-sources" ] },
             { "path": "MacHubView.swift", "target-membership": [ "RemoteSudoIOS/compile-sources" ] },
+            { "path": "MacShareViews.swift", "target-membership": [ "RemoteSudoIOS/compile-sources" ] },
             { "path": "RemoteHostEditorSheet.swift", "target-membership": [ "RemoteSudoIOS/compile-sources" ] },
             { "path": "RemoteHostListModel.swift", "target-membership": [ "RemoteSudoIOS/compile-sources" ] },
             { "path": "RemoteHostListView.swift", "target-membership": [ "RemoteSudoIOS/compile-sources" ] },

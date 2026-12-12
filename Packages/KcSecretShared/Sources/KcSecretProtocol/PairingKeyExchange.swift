@@ -4,6 +4,7 @@ import KcSecretCrypto
 import KcSecretDomain
 #if canImport(Network) && !os(watchOS)
 import Network
+import OSLog
 #endif
 
 /// What the scanning device sends back to the Mac during manual QR pairing.
@@ -147,6 +148,9 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
     public typealias Opener = @Sendable (Data) throws -> Request
     public typealias Handler = @Sendable (Request) async -> SealedFrameReply
 
+    private static var log: Logger { SealedFrameLog.listener }
+    private static var kind: String { String(describing: Request.self) }
+
     private let queue = DispatchQueue(label: "remote-sudo.sealed-frame-listener")
     private let open: Opener
     private let handler: Handler
@@ -155,6 +159,8 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
     private var listener: NWListener?
     private var connectionCount = 0
     private var finished = false
+    /// Connections whose request is still waiting for the handler; `stop()` closes them so the sender fails at once.
+    private var awaitingReply: [ObjectIdentifier: NWConnection] = [:]
 
     /// `connectionTimeout` must cover the handler, which may wait for the user.
     public init(
@@ -179,9 +185,11 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
             listener.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
+                    Self.log.notice("\(Self.kind, privacy: .public) listener ready on port \(listener.port?.rawValue ?? 0)")
                     if let port = listener.port?.rawValue { once.resume(.success(port)) }
                     else { once.resume(.failure(PairingKeyExchangeError.malformedFrame)) }
                 case let .failed(error):
+                    Self.log.error("\(Self.kind, privacy: .public) listener failed: \(String(describing: error), privacy: .public)")
                     once.resume(.failure(error))
                 case .cancelled:
                     once.resume(.failure(CancellationError()))
@@ -198,28 +206,42 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
 
     public func stop() {
         queue.async { [self] in
+            Self.log.notice("\(Self.kind, privacy: .public) listener stopped; closing \(self.awaitingReply.count) connection(s) still waiting for a reply")
             finished = true
             listener?.cancel()
             listener = nil
+            for connection in awaitingReply.values { connection.cancel() }
+            awaitingReply.removeAll()
         }
     }
 
     private func accept(_ connection: NWConnection) {
         connectionCount += 1
+        let peer = String(describing: connection.endpoint)
         guard !finished, connectionCount <= maxConnections else {
+            Self.log.notice("\(Self.kind, privacy: .public) refused connection #\(self.connectionCount) from \(peer, privacy: .public) (finished: \(self.finished))")
             connection.cancel()
             if connectionCount > maxConnections { stop() }
             return
         }
+        Self.log.notice("\(Self.kind, privacy: .public) accepted connection #\(self.connectionCount) from \(peer, privacy: .public)")
         connection.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + connectionTimeout) { connection.cancel() }
+        let timeout = connectionTimeout
+        queue.asyncAfter(deadline: .now() + timeout) {
+            if connection.state != .cancelled {
+                Self.log.notice("\(Self.kind, privacy: .public) connection from \(peer, privacy: .public) timed out after \(Int(timeout))s")
+            }
+            connection.cancel()
+        }
         connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] header, _, _, error in
             guard let self, error == nil, let header, let length = try? PairingKeyExchange.frameLength(header) else {
+                Self.log.notice("\(Self.kind, privacy: .public) unreadable frame header from \(peer, privacy: .public): \(String(describing: error), privacy: .public)")
                 connection.cancel()
                 return
             }
             connection.receive(minimumIncompleteLength: length, maximumLength: length) { body, _, _, error in
                 guard error == nil, let body, body.count == length else {
+                    Self.log.notice("\(Self.kind, privacy: .public) incomplete frame from \(peer, privacy: .public): \(String(describing: error), privacy: .public)")
                     connection.cancel()
                     return
                 }
@@ -231,9 +253,12 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
     private func handle(_ body: Data, on connection: NWConnection) {
         guard let request = try? open(body) else {
             // Wrong key or tampered data: close without detail.
+            Self.log.notice("\(Self.kind, privacy: .public) request could not be opened (wrong key or tampered); closing")
             connection.cancel()
             return
         }
+        Self.log.notice("\(Self.kind, privacy: .public) request opened; waiting for the handler")
+        awaitingReply[ObjectIdentifier(connection)] = connection
         let handler = handler
         Task { [weak self] in
             let reply = await handler(request)
@@ -243,6 +268,11 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
 
     private func send(_ reply: SealedFrameReply, on connection: NWConnection) {
         queue.async { [self] in
+            // Already closed by `stop()`: the sender has been told.
+            guard awaitingReply.removeValue(forKey: ObjectIdentifier(connection)) != nil else {
+                Self.log.notice("\(Self.kind, privacy: .public) reply dropped: the listener was stopped first")
+                return
+            }
             if reply.finishes {
                 finished = true
                 listener?.cancel()
@@ -252,7 +282,15 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
                 connection.cancel()
                 return
             }
-            connection.send(content: framed, completion: .contentProcessed { _ in connection.cancel() })
+            Self.log.notice("\(Self.kind, privacy: .public) sending reply (\(framed.count) bytes, finishes: \(reply.finishes))")
+            connection.send(content: framed, completion: .contentProcessed { error in
+                if let error {
+                    Self.log.error("\(Self.kind, privacy: .public) reply send failed: \(String(describing: error), privacy: .public)")
+                } else {
+                    Self.log.notice("\(Self.kind, privacy: .public) reply delivered to the network")
+                }
+                connection.cancel()
+            })
         }
     }
 }
@@ -289,17 +327,22 @@ public enum SealedFrameClient {
         replyTimeout: TimeInterval
     ) async throws -> (host: String, reply: Data) {
         var lastError: Error = PairingKeyExchangeError.noReachableHost
+        let log = SealedFrameLog.client
         for host in hosts {
             try Task.checkCancellation()
+            log.notice("trying \(host, privacy: .public):\(port)")
             do {
                 let reply = try await exchange(
                     framed, host: host, port: port, connectTimeout: connectTimeout, replyTimeout: replyTimeout
                 )
+                log.notice("reply from \(host, privacy: .public) (\(reply.count) bytes)")
                 return (host, reply)
             } catch let error as ReplyWaitError {
                 // The host took the request; trying another one would only repeat it.
+                log.error("\(host, privacy: .public) took the request but no reply came: \(String(describing: error.underlying), privacy: .public)")
                 throw error.underlying
             } catch {
+                log.notice("\(host, privacy: .public) unreachable: \(String(describing: error), privacy: .public)")
                 lastError = error
             }
         }
@@ -327,6 +370,7 @@ public enum SealedFrameClient {
                 case .ready:
                     connection.send(content: framed, completion: .contentProcessed { error in
                         if let error { return finish(.failure(error)) }
+                        SealedFrameLog.client.notice("request sent to \(host, privacy: .public); waiting up to \(Int(replyTimeout))s for a reply")
                         sent.set()
                         queue.asyncAfter(deadline: .now() + replyTimeout) {
                             finish(.failure(ReplyWaitError(underlying: PairingKeyExchangeError.timedOut)))
@@ -357,6 +401,12 @@ public enum SealedFrameClient {
             }
         }
     }
+}
+
+/// `log stream --predicate 'subsystem == "dev.oozoofrog.RemoteSudo"'` shows every step of pairing and sharing.
+enum SealedFrameLog {
+    static let listener = Logger(subsystem: "dev.oozoofrog.RemoteSudo", category: "sealed-frame-listener")
+    static let client = Logger(subsystem: "dev.oozoofrog.RemoteSudo", category: "sealed-frame-client")
 }
 
 private final class SentFlag: @unchecked Sendable {
