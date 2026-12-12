@@ -365,6 +365,7 @@ public enum SealedFrameClient {
                 connection.cancel()
             }
             let sent = SentFlag()
+            let awaitingPermission = SentFlag()
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
@@ -387,6 +388,13 @@ public enum SealedFrameClient {
                             }
                         }
                     })
+                case let .waiting(error) where SealedFrameClient.isLocalNetworkPermissionPending(error):
+                    // First use on this device: iOS is asking for Local Network access. The connection
+                    // continues by itself once the user allows it, so keep waiting instead of moving on.
+                    if !awaitingPermission.isSet {
+                        awaitingPermission.set()
+                        SealedFrameLog.client.notice("\(host, privacy: .public): waiting for Local Network permission (up to \(Int(SealedFrameClient.permissionWait))s)")
+                    }
                 case let .failed(error), let .waiting(error):
                     finish(.failure(error))
                 case .cancelled:
@@ -397,9 +405,22 @@ public enum SealedFrameClient {
             }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + connectTimeout) {
-                if !sent.isSet { finish(.failure(PairingKeyExchangeError.timedOut)) }
+                guard !sent.isSet else { return }
+                guard awaitingPermission.isSet else { return finish(.failure(PairingKeyExchangeError.timedOut)) }
+                queue.asyncAfter(deadline: .now() + SealedFrameClient.permissionWait) {
+                    if !sent.isSet { finish(.failure(PairingKeyExchangeError.timedOut)) }
+                }
             }
         }
+    }
+
+    /// How long one host may wait for the user to answer the Local Network permission prompt.
+    static let permissionWait: TimeInterval = 30
+
+    /// `kDNSServiceErr_PolicyDenied`: Local Network access has not been granted (yet).
+    public static func isLocalNetworkPermissionPending(_ error: NWError) -> Bool {
+        if case let .dns(code) = error { return code == -65570 }
+        return false
     }
 }
 

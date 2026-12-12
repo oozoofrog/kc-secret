@@ -18,6 +18,7 @@ struct IncomingMacShare: Equatable {
     let invite: MacShareInvite
     let code: String
     var failure: String?
+    var canRetry = false
 }
 
 /// Sharing side: shows a QR, waits for one device, and sends the connection after the user confirms the code.
@@ -325,6 +326,7 @@ struct MacShareSheet: View {
 /// Receiving side card inside `Mac 연결`.
 struct IncomingMacShareCard: View {
     let share: IncomingMacShare
+    let onRetry: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
@@ -341,6 +343,16 @@ struct IncomingMacShareCard: View {
                 .accessibilityLabel("확인 코드 \(share.code.map(String.init).joined(separator: " "))")
             if let failure = share.failure {
                 StatusBannerView(kind: .error, text: failure)
+                if share.canRetry {
+                    Button {
+                        Logger.macShare.notice("user tapped 다시 시도 on the incoming share card")
+                        onRetry()
+                    } label: {
+                        RemoteSudoActionLabel("다시 시도", systemImage: "arrow.clockwise")
+                    }
+                    .remoteSudoPrimaryAction()
+                    .accessibilityIdentifier("mac-share-receive-retry")
+                }
             } else {
                 HStack(spacing: DesignTokens.Spacing.sm) {
                     ProgressView()

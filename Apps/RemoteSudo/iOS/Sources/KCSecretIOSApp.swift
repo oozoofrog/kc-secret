@@ -854,19 +854,36 @@ final class KCSecretIOSAppModel {
             return
         }
         Logger.macShare.notice("receive: from \(invite.sharerName, privacy: .public) for \(invite.macName, privacy: .public), hosts \(invite.hosts, privacy: .public) port \(invite.port)")
+        startReceiving(invite)
+    }
+
+    /// `다시 시도` on the incoming share card: same QR, new one-time key (and so a new code).
+    func retryMacShare() {
+        guard let invite = incomingShare?.invite else { return }
+        guard !invite.isExpired() else {
+            Logger.macShare.notice("receive: retry refused, QR expired")
+            incomingShare?.failure = "공유 QR이 만료되었습니다. 공유하는 기기에서 새 QR을 만드세요."
+            incomingShare?.canRetry = false
+            return
+        }
+        Logger.macShare.notice("receive: retry")
+        shareReceiveTask?.cancel()
+        startReceiving(invite)
+    }
+
+    private func startReceiving(_ invite: MacShareInvite) {
         let key = Curve25519.KeyAgreement.PrivateKey()
-        incomingShare = IncomingMacShare(
-            invite: invite,
-            code: MacShareExchange.code(
-                sharerKey: invite.sharerKey, receiverKey: key.publicKey.rawRepresentation, shareID: invite.shareID
-            )
+        // Each attempt has its own key and code; results of an older attempt must not touch this one.
+        let code = MacShareExchange.code(
+            sharerKey: invite.sharerKey, receiverKey: key.publicKey.rawRepresentation, shareID: invite.shareID
         )
+        incomingShare = IncomingMacShare(invite: invite, code: code)
         let deviceName = deviceName
         shareReceiveTask = Task { [weak self] in
             do {
                 let connection = try await MacShareExchange.receive(invite, deviceName: deviceName, receiverPrivateKey: key)
-                guard let self, self.incomingShare?.invite == invite else {
-                    Logger.macShare.notice("receive: connection arrived after this share was cancelled; ignored")
+                guard let self, self.incomingShare?.code == code else {
+                    Logger.macShare.notice("receive: connection arrived after this attempt was cancelled; ignored")
                     return
                 }
                 guard let saved = self.remoteHosts.saveShared(connection) else {
@@ -884,8 +901,10 @@ final class KCSecretIOSAppModel {
                 return
             } catch {
                 Logger.macShare.error("receive: failed: \(String(describing: error), privacy: .public)")
-                guard let self, self.incomingShare?.invite == invite else { return }
+                guard let self, self.incomingShare?.code == code else { return }
                 self.incomingShare?.failure = Self.shareReceiveMessage(for: error)
+                // A refusal or an unreadable reply ends this QR; a missed connection can be tried again.
+                self.incomingShare?.canRetry = !(error is MacShareError) && !invite.isExpired()
             }
         }
     }

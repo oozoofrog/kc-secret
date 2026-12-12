@@ -4,6 +4,7 @@ import KcSecretCrypto
 import KcSecretDomain
 import KcSecretProtocol
 import KcSecretStorage
+import Network
 import Testing
 
 @Suite("Sharing a Mac connection with another device")
@@ -175,6 +176,13 @@ struct MacShareExchangeTests {
         #expect(!LocalNetworkAddresses.isShareable("192.0.0.2", interface: "en0"))
         #expect(!LocalNetworkAddresses.isShareable("10.20.30.40", interface: "pdp_ip0"))
         #expect(!LocalNetworkAddresses.isShareable("169.254.3.4", interface: "en0"))
+    }
+
+    @Test("Only a pending Local Network permission keeps a connection waiting; other waits move to the next host")
+    func localNetworkPermissionWait() {
+        #expect(SealedFrameClient.isLocalNetworkPermissionPending(.dns(-65570)))
+        #expect(!SealedFrameClient.isLocalNetworkPermissionPending(.posix(.ENETDOWN)))
+        #expect(!SealedFrameClient.isLocalNetworkPermissionPending(.dns(-65554)))
     }
 
     @Test("A received connection updates the same Mac in place and stores its password")

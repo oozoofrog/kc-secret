@@ -16,7 +16,7 @@ struct MacConnectPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
                     if let share = model.incomingShare {
-                        IncomingMacShareCard(share: share, onCancel: model.cancelMacShare)
+                        IncomingMacShareCard(share: share, onRetry: model.retryMacShare, onCancel: model.cancelMacShare)
                     } else if let invite = model.parsedInvite, let sas = model.pairingSASCode {
                         sasCard(invite: invite, sas: sas)
                     } else {
