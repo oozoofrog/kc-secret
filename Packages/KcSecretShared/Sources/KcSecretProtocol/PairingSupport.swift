@@ -215,14 +215,14 @@ public enum PairingInviteCodec {
         return "\(digits[..<idx]) \(digits[idx...])"
     }
 
-    private static func base64URLEncode(_ data: Data) -> String {
+    static func base64URLEncode(_ data: Data) -> String {
         data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
     }
 
-    private static func base64URLDecode(_ string: String) -> Data? {
+    static func base64URLDecode(_ string: String) -> Data? {
         var base64 = string
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")

@@ -149,4 +149,29 @@ public enum PairedMacProfileReconciler {
         try registry.save(profile: created, password: nil)
         return created
     }
+
+    /// Saves a Mac connection handed over by another device. An existing profile for the same Mac
+    /// (paired device ID, then host) keeps its ID and name; a shared password replaces any vault binding.
+    @discardableResult
+    public static func reconcileSharedConnection(
+        _ connection: SharedMacConnection,
+        registry: RemoteHostRegistry
+    ) throws -> RemoteHostProfile {
+        let shared = connection.profile
+        let profiles = try registry.list()
+        let existing = shared.pairedDeviceID.flatMap { id in profiles.first { $0.pairedDeviceID == id } }
+            ?? profiles.first { $0.host.caseInsensitiveCompare(shared.host) == .orderedSame }
+        var saved = shared
+        if let existing {
+            saved.id = existing.id
+            if !existing.name.isEmpty { saved.name = existing.name }
+            saved.pairedDeviceID = shared.pairedDeviceID ?? existing.pairedDeviceID
+            saved.vaultKeyName = connection.password == nil ? existing.vaultKeyName : nil
+            saved.lastConnectedAt = existing.lastConnectedAt
+        } else {
+            saved.id = UUID()
+        }
+        try registry.save(profile: saved, password: connection.password)
+        return saved
+    }
 }
