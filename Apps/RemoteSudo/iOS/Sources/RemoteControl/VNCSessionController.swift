@@ -327,10 +327,8 @@ final class VNCSessionController {
         let contentRect = renderer.transform.contentRect
         let scaleX = contentRect.width > 0 ? remoteSize.width / contentRect.width : 1.0
         let scaleY = contentRect.height > 0 ? remoteSize.height / contentRect.height : 1.0
-        // Slight trackpad gain for comfortable full-screen travel.
-        let gain: CGFloat = 1.35
-        let nextX = min(max(cursorPosition.x + deltaInViewPoints.width * scaleX * gain, 0), remoteSize.width - 1)
-        let nextY = min(max(cursorPosition.y + deltaInViewPoints.height * scaleY * gain, 0), remoteSize.height - 1)
+        let nextX = min(max(cursorPosition.x + deltaInViewPoints.width * scaleX, 0), remoteSize.width - 1)
+        let nextY = min(max(cursorPosition.y + deltaInViewPoints.height * scaleY, 0), remoteSize.height - 1)
         cursorPosition = CGPoint(x: nextX, y: nextY)
         renderer.transform.reveal(cursorPosition)
         enqueue(.motion(activeButtons, Int(nextX.rounded()), Int(nextY.rounded())))
@@ -426,6 +424,12 @@ final class VNCSessionController {
 
     func sendRawKeyEvent(keySym: UInt32, down: Bool) {
         enqueue(.key(keySym, down))
+    }
+
+    func sendControlArrow(_ key: UInt32) {
+        for event in RFBTrackpad.shortcut(key, controlHeld: stickyModifiers.contains(.control)) {
+            enqueue(event)
+        }
     }
 
     func tapKey(keySym: UInt32) {

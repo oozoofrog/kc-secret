@@ -7,6 +7,9 @@ import UIKit
 /// pinch-to-zoom/pan, and hardware + software keyboard input.
 struct VNCViewportView: UIViewRepresentable {
     let session: VNCSessionController
+    @AppStorage("vnc.trackpad.speed") private var speed = 1.0
+    @AppStorage("vnc.trackpad.momentum") private var momentum = true
+    @AppStorage("vnc.trackpad.drag") private var drag = false
 
     func makeUIView(context: Context) -> VNCInteractiveCanvasView {
         let view = VNCInteractiveCanvasView(session: session)
@@ -14,7 +17,7 @@ struct VNCViewportView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: VNCInteractiveCanvasView, context: Context) {
-        uiView.syncFromSession()
+        uiView.syncFromSession(speed: speed, momentum: momentum, drag: drag)
     }
 }
 
@@ -26,6 +29,15 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
     private let mtkView = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
     private let cursorLayer = CAShapeLayer()
 
+    private var pad = RFBTrackpad()
+    private var chordEnded = false
+    private var pointerSpeed: CGFloat = 1
+    private var momentumEnabled = true
+    private var contacts = Set<UITouch>()
+    private var holding: Task<Void, Never>?
+    private var momentumLink: CADisplayLink?
+    private var lastTick: CFTimeInterval = 0
+    private var padTransform = VNCViewportTransform()
     private var lastPanPoint: CGPoint = .zero
     private var lastScrollAccum: CGPoint = .zero
     private var pinchBaseZoom: CGFloat = 1.0
@@ -62,6 +74,8 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         session.renderer.attach(to: mtkView)
         setupCursorOverlay()
         setupGestures()
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelPad),
+            name: UIApplication.willResignActiveNotification, object: nil)
     }
 
     @available(*, unavailable)
@@ -71,6 +85,7 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { cancelPad() }
         if let window {
             mtkView.preferredFramesPerSecond = window.windowScene?.screen.maximumFramesPerSecond ?? 60
             session.renderer.requestRender()
@@ -85,7 +100,12 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         updateCursorOverlay()
     }
 
-    func syncFromSession() {
+    func syncFromSession(speed: Double, momentum: Bool, drag: Bool) {
+        pointerSpeed = speed
+        momentumEnabled = momentum
+        if drag != pad.threeFingerDrag || (!momentum && pad.coasting) { cancelPad() }
+        pad.threeFingerDrag = drag
+        if !session.isConnected || session.inputMode != .trackpad { cancelPad() }
         if session.isSoftwareKeyboardVisible != allowSoftwareKeyboard {
             allowSoftwareKeyboard = session.isSoftwareKeyboardVisible
             if isFirstResponder {
@@ -100,6 +120,7 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
     // MARK: - First Responder & Software Keyboard (UIKeyInput)
 
     override var canBecomeFirstResponder: Bool { true }
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     /// Hide the on-screen keyboard unless the user explicitly toggled it, while still receiving
     /// hardware keyboard `pressesBegan` / `pressesEnded` events as first responder.
@@ -186,7 +207,113 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         CATransaction.commit()
     }
 
-    // MARK: - Gestures (Trackpad Mode, Direct Touch Mode, Two-Finger Scroll/Right-Click, Pinch Zoom & Pan)
+    // MARK: - Relative trackpad input
+
+    private var points: [CGPoint] { contacts.map { $0.location(in: self) } }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard session.isConnected, session.inputMode == .trackpad else { return }
+        if !isFirstResponder { becomeFirstResponder() }
+        stopMomentum()
+        holding?.cancel()
+        if contacts.isEmpty { chordEnded = false }
+        contacts.formUnion(touches)
+        guard !chordEnded else { return }
+        padTransform = session.renderer.transform
+        performPad(pad.begin(points, at: event?.timestamp ?? CACurrentMediaTime()))
+        if contacts.count == 1 {
+            holding = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+                guard let self, session.inputMode == .trackpad, session.isConnected else { return }
+                performPad(pad.hold())
+            }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !chordEnded, !contacts.isDisjoint(with: touches) else { return }
+        performPad(pad.move(points, at: event?.timestamp ?? CACurrentMediaTime()))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !contacts.isDisjoint(with: touches) else { return }
+        holding?.cancel()
+        // End the entire chord on first lift. Remaining contacts cannot emit a click.
+        contacts.subtract(touches)
+        guard !chordEnded else { return }
+        chordEnded = true
+        performPad(pad.end(at: event?.timestamp ?? CACurrentMediaTime(),
+                           momentum: momentumEnabled && !UIAccessibility.isReduceMotionEnabled))
+        if pad.coasting {
+            let link = CADisplayLink(target: self, selector: #selector(momentumTick(_:)))
+            lastTick = CACurrentMediaTime()
+            momentumLink = link
+            link.add(to: .main, forMode: .common)
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        cancelPad()
+    }
+
+    @objc private func cancelPad() {
+        stopMomentum()
+        holding?.cancel()
+        contacts.removeAll()
+        performPad(pad.cancel())
+    }
+
+    private func stopMomentum() {
+        momentumLink?.invalidate()
+        momentumLink = nil
+    }
+
+    @objc private func momentumTick(_ link: CADisplayLink) {
+        guard session.isConnected, session.inputMode == .trackpad else { cancelPad(); return }
+        let now = link.targetTimestamp
+        performPad(pad.coast(seconds: now - lastTick))
+        lastTick = now
+        if !pad.coasting { stopMomentum() }
+    }
+
+    private func performPad(_ actions: [RFBTrackpad.Action]) {
+        guard !actions.isEmpty else { return }
+        for action in actions {
+            switch action {
+            case .click: session.click(button: .left)
+            case .secondaryClick: session.click(button: .right)
+            case .press:
+                session.beginDrag()
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            case .release: session.endDrag()
+            case .move(let delta):
+                session.moveCursor(by: CGSize(width: delta.width * pointerSpeed, height: delta.height * pointerSpeed))
+            case let .wheel(horizontal, ticks):
+                let direction: CGFloat = ticks > 0 ? 1 : -1
+                for _ in 0..<abs(ticks) {
+                    session.scroll(deltaX: horizontal ? direction : 0, deltaY: horizontal ? 0 : direction)
+                }
+            case let .zoom(anchor, center, scale):
+                let zoom = min(VNCViewportTransform.maxZoom, max(1, padTransform.zoomScale * scale))
+                let ratio = zoom / padTransform.zoomScale
+                let rect = padTransform.contentRect
+                var transform = padTransform
+                transform.fillsView = false
+                transform.zoomScale = zoom
+                transform.panOffset = CGSize(
+                    width: center.x - bounds.midX - (anchor.x - rect.midX) * ratio,
+                    height: center.y - bounds.midY - (anchor.y - rect.midY) * ratio
+                )
+                transform.clamp()
+                session.renderer.transform = transform
+            case .controlArrow(let key):
+                session.sendControlArrow(key)
+            }
+        }
+        updateCursorOverlay()
+    }
+
+    // MARK: - Direct touch
 
     private func setupGestures() {
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
@@ -203,30 +330,20 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         oneFingerPan.minimumNumberOfTouches = 1
         oneFingerPan.maximumNumberOfTouches = 1
 
-        let longPressDrag = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressDrag(_:)))
-        longPressDrag.delegate = self
-        longPressDrag.minimumPressDuration = 0.32
-        longPressDrag.allowableMovement = 14
-
         let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
         twoFingerPan.minimumNumberOfTouches = 2
         twoFingerPan.maximumNumberOfTouches = 2
-        twoFingerPan.delegate = self
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        pinch.delegate = self
 
-        addGestureRecognizer(singleTap)
-        addGestureRecognizer(twoFingerTap)
-        addGestureRecognizer(oneFingerPan)
-        addGestureRecognizer(longPressDrag)
-        addGestureRecognizer(twoFingerPan)
-        addGestureRecognizer(pinch)
+        for recognizer in [singleTap, twoFingerTap, oneFingerPan, twoFingerPan, pinch] as [UIGestureRecognizer] {
+            recognizer.delegate = self
+            addGestureRecognizer(recognizer)
+        }
     }
 
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        // Direct touch uses the pan recognizer even when the finger rests before dragging.
-        !(gestureRecognizer is UILongPressGestureRecognizer) || session.inputMode == .trackpad
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        session.inputMode == .directTouch
     }
 
     func gestureRecognizer(
@@ -242,87 +359,26 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
     }
 
     @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-        if !isFirstResponder {
-            becomeFirstResponder()
+        if !isFirstResponder { becomeFirstResponder() }
+        if let remote = session.renderer.transform.viewPointToRemotePixel(gesture.location(in: self)) {
+            session.click(button: .left, at: remote)
         }
-        switch session.inputMode {
-        case .trackpad:
-            session.click(button: .left, count: 1)
-        case .directTouch:
-            if let remote = session.renderer.transform.viewPointToRemotePixel(gesture.location(in: self)) {
-                session.click(button: .left, at: remote, count: 1)
-            }
-        }
-        updateCursorOverlay()
     }
 
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
-        switch session.inputMode {
-        case .trackpad:
-            session.click(button: .right, count: 1)
-        case .directTouch:
-            if let remote = session.renderer.transform.viewPointToRemotePixel(gesture.location(in: self)) {
-                session.click(button: .right, at: remote, count: 1)
-            }
+        if let remote = session.renderer.transform.viewPointToRemotePixel(gesture.location(in: self)) {
+            session.click(button: .right, at: remote)
         }
-        updateCursorOverlay()
     }
 
     @objc private func handleOneFingerPan(_ gesture: UIPanGestureRecognizer) {
-        let location = gesture.location(in: self)
-
-        switch session.inputMode {
-        case .trackpad:
-            switch gesture.state {
-            case .began:
-                let delta = gesture.translation(in: self)
-                session.moveCursor(by: CGSize(width: delta.x, height: delta.y))
-                updateCursorOverlay()
-                lastPanPoint = location
-            case .changed:
-                let dx = location.x - lastPanPoint.x
-                let dy = location.y - lastPanPoint.y
-                lastPanPoint = location
-                session.moveCursor(by: CGSize(width: dx, height: dy))
-                updateCursorOverlay()
-            default:
-                break
-            }
-
-        case .directTouch:
-            guard let remote = session.renderer.transform.viewPointToRemotePixel(location) else { return }
-            switch gesture.state {
-            case .began:
-                session.beginDrag(button: .left, at: remote)
-            case .changed:
-                session.setCursorPosition(remote)
-            case .ended, .cancelled, .failed:
-                session.endDrag()
-            default:
-                break
-            }
-        }
-    }
-
-    @objc private func handleLongPressDrag(_ gesture: UILongPressGestureRecognizer) {
-        guard session.inputMode == .trackpad else { return }
-        let location = gesture.location(in: self)
-        switch gesture.state {
-        case .began:
-            lastPanPoint = location
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            session.beginDrag(button: .left)
-        case .changed:
-            let dx = location.x - lastPanPoint.x
-            let dy = location.y - lastPanPoint.y
-            lastPanPoint = location
-            session.moveCursor(by: CGSize(width: dx, height: dy))
-            updateCursorOverlay()
-        case .ended, .cancelled, .failed:
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
             session.endDrag()
-        default:
-            break
+            return
         }
+        guard let remote = session.renderer.transform.viewPointToRemotePixel(gesture.location(in: self)) else { return }
+        if gesture.state == .began { session.beginDrag(at: remote) }
+        if gesture.state == .changed { session.setCursorPosition(remote) }
     }
 
     @objc private func handleTwoFingerPan(_ gesture: UIPanGestureRecognizer) {

@@ -38,6 +38,21 @@ struct RFBInteractionTests {
         #expect(messages == Data([3,1,0,0,0,0,0,4,0,4,
                                   5,1,0,3,0,0, 5,0,0,3,0,0,
                                   4,1,0,0,0,0,0,65, 4,0,0,0,0,0,0,65]))
+        var pad = RFBTrackpad()
+        _ = pad.begin([.zero, .zero, .zero], at: 0)
+        let swipe = pad.move(Array(repeating: CGPoint(x: 0, y: -60), count: 3), at: 0.1)
+        guard case let .controlArrow(key) = swipe.first else {
+            Issue.record("Swipe did not trigger Mission Control")
+            await client.disconnect()
+            return
+        }
+        #expect(RFBTrackpad.shortcut(key, controlHeld: true) == [.key(RFBKeySym.up, true), .key(RFBKeySym.up, false)])
+        let offset = transport.capturedClientWrites().count
+        try await client.sendInput(RFBTrackpad.shortcut(key, controlHeld: false))
+        #expect(Data(transport.capturedClientWrites().dropFirst(offset)) == Data([
+            4,1,0,0,0,0,0xff,0xe3, 4,1,0,0,0,0,0xff,0x52,
+            4,0,0,0,0,0,0xff,0x52, 4,0,0,0,0,0,0xff,0xe3
+        ]))
         await client.disconnect()
     }
 }
