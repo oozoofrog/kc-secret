@@ -340,6 +340,18 @@ final class KCSecretIOSAppModel {
 
     private let authBox: SingleUseAuthContextBox
     private let authenticator: IOSUserPresenceAuthenticator
+    func displayRequest(_ action: DisplayControl.Action, profile: RemoteHostProfile) async throws -> DisplayControl.Result {
+        guard let mac = pairedMacDevices.first(where: { $0.deviceID == profile.pairedDeviceID }),
+              !profile.requireTailscalePeer || profile.isTailscaleHost else { throw DisplayControl.Failure.untrusted }
+        let request = DisplayControl.Request(mac: mac.deviceID, device: deviceID, action: action)
+        let signer = deviceKeyProvider
+        let packet = try await Task.detached(priority: .userInitiated) {
+            try DisplayControl.Packet(request, signer: signer)
+        }.value
+        try Task.checkCancellation()
+        return try await packet.send(host: profile.host, request: request, macKey: mac.publicKeyX963)
+    }
+
     private let deviceKeyProvider: SecureEnclaveDeviceKeyProvider
     private let cloudKitRelay: CloudKitPrivateDatabaseTransport
     private let companion: IOSCompanionLink

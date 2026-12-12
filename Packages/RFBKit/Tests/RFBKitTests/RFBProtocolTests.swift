@@ -367,6 +367,45 @@ struct RFBProtocolTests {
         #expect(RFBKeySym.fromUnicodeScalar("한") == UInt32(0x0100_D55C))
     }
 
+    @Test("EOF distinguishes pre-login, credential response, and post-login desktop setup")
+    func interruptedHandshake() async {
+        let offer = Data("RFB 003.889\n".utf8) + Data([1, 2])
+        let challenge = offer + Data(repeating: 0, count: 16)
+        let cases: [(Data, RFBClient.HandshakeStage, Int)] = [
+            (Data(), .banner, 0),
+            (Data("RFB 003.889\n".utf8), .securityOffer, 12),
+            (offer, .challenge, 13),
+            (challenge, .loginResult, 29),
+            (challenge + Data(repeating: 0, count: 4), .desktop, 30)
+        ]
+        for (reply, stage, byteCount) in cases {
+            let transport = MockRFBTransport(fragmentSize: 2)
+            transport.enqueueServerBytes(reply)
+            transport.finishServerStream()
+            let client = RFBClient(transport: transport, configuration: .init(authMethod: .vncPassword("test")))
+            await #expect(throws: RFBError.unexpectedEOF) {
+                try await client.connect()
+            }
+            #expect(await client.handshakeStage == stage)
+            #expect(transport.capturedClientWrites().count == byteCount)
+        }
+    }
+
+    @Test("A rejected login remains an authentication failure when the Mac closes without a reason")
+    func rejectedWithoutReason() async {
+        let transport = MockRFBTransport(fragmentSize: 1)
+        var reply = Data("RFB 003.889\n".utf8)
+        reply.append(contentsOf: [1, 2])
+        reply.append(Data(repeating: 0, count: 16))
+        reply.appendBigEndian(UInt32(1))
+        transport.enqueueServerBytes(reply)
+        transport.finishServerStream()
+        let client = RFBClient(transport: transport, configuration: .init(authMethod: .vncPassword("test")))
+        await #expect(throws: RFBError.authenticationFailed("")) {
+            try await client.connect()
+        }
+    }
+
     @Test("Reports explicit errors on unsupported security types and authentication failures")
     func errorReporting() async {
         // Case 1: Server offers only type 30, client requests VNC Password (type 2)

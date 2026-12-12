@@ -6,6 +6,7 @@ import simd
 struct VNCViewportTransform: Equatable, Sendable {
     var viewSize: CGSize = .zero
     var framebufferSize: CGSize = .zero
+    var fillsView = false
     var zoomScale: CGFloat = 1.0
     var panOffset: CGSize = .zero // In view points
 
@@ -35,8 +36,12 @@ struct VNCViewportTransform: Equatable, Sendable {
 
     /// Clamps `zoomScale` and `panOffset` so the framebuffer stays comfortably within view bounds.
     mutating func clamp() {
-        zoomScale = min(max(zoomScale, Self.minZoom), Self.maxZoom)
         let base = baseFittedSize
+        if fillsView, base.width > 0, base.height > 0 {
+            zoomScale = max(viewSize.width / base.width, viewSize.height / base.height)
+        } else {
+            zoomScale = min(max(zoomScale, Self.minZoom), Self.maxZoom)
+        }
         let scaledW = base.width * zoomScale
         let scaledH = base.height * zoomScale
         let maxPanX = max(0, (scaledW - viewSize.width) * 0.5)
@@ -45,7 +50,24 @@ struct VNCViewportTransform: Equatable, Sendable {
         panOffset.height = min(max(panOffset.height, -maxPanY), maxPanY)
     }
 
+    mutating func fill() {
+        fillsView = true
+        panOffset = .zero
+        clamp()
+    }
+
+    mutating func reveal(_ pixel: CGPoint) {
+        guard zoomScale > 1, let point = remotePixelToViewPoint(pixel) else { return }
+        let inset = min(viewSize.width, viewSize.height) * 0.05
+        let x = min(max(point.x, inset), viewSize.width - inset)
+        let y = min(max(point.y, inset), viewSize.height - inset)
+        panOffset.width += x - point.x
+        panOffset.height += y - point.y
+        clamp()
+    }
+
     mutating func reset() {
+        fillsView = false
         zoomScale = 1.0
         panOffset = .zero
     }

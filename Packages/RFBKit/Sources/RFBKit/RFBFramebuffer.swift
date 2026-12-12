@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 import Synchronization
 
@@ -103,38 +104,55 @@ public final class RFBFramebuffer: Sendable {
         }
 
         let isFastBGRA = (pixelFormat == .bgra32)
-        let bytes = Array(data)
 
         try lock.withLock { storage in
             try validate(rect: rect, in: storage)
             let stride = storage.width * 4
 
-            if isFastBGRA {
-                for row in 0..<rect.height {
-                    let srcRowStart = row * rect.width * 4
-                    let dstRowStart = (rect.y + row) * stride + rect.x * 4
-                    for col in 0..<rect.width {
-                        let s = srcRowStart + col * 4
-                        let d = dstRowStart + col * 4
-                        storage.pixels[d] = bytes[s]
-                        storage.pixels[d + 1] = bytes[s + 1]
-                        storage.pixels[d + 2] = bytes[s + 2]
-                        storage.pixels[d + 3] = 0xFF
+            try data.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+                guard let srcBase = src.baseAddress else { return }
+                try storage.pixels.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                    guard let dstBase = dst.baseAddress else { return }
+                    let dstOrigin = dstBase + rect.y * stride + rect.x * 4
+
+                    if isFastBGRA {
+                        // Copy the rect and force alpha (channel 3 in [B, G, R, A]) to 0xFF in one pass.
+                        var srcBuffer = vImage_Buffer(
+                            data: UnsafeMutableRawPointer(mutating: srcBase),
+                            height: vImagePixelCount(rect.height),
+                            width: vImagePixelCount(rect.width),
+                            rowBytes: rect.width * 4
+                        )
+                        var dstBuffer = vImage_Buffer(
+                            data: dstOrigin,
+                            height: vImagePixelCount(rect.height),
+                            width: vImagePixelCount(rect.width),
+                            rowBytes: stride
+                        )
+                        let error = vImageOverwriteChannelsWithScalar_ARGB8888(
+                            0xFF, &srcBuffer, &dstBuffer, 0x1, vImage_Flags(kvImageDoNotTile)
+                        )
+                        guard error == kvImageNoError else {
+                            throw RFBError.invalidData("vImage raw copy failed: \(error)")
+                        }
+                        return
                     }
-                }
-            } else {
-                var srcIndex = 0
-                for row in 0..<rect.height {
-                    let dstRowStart = (rect.y + row) * stride + rect.x * 4
-                    for col in 0..<rect.width {
-                        let rawValue = Self.readPixelValue(bytes: bytes, offset: srcIndex, bpp: bpp, bigEndian: pixelFormat.isBigEndian)
-                        srcIndex += bpp
-                        let (b, g, r, a) = pixelFormat.toBGRA8(rawValue)
-                        let d = dstRowStart + col * 4
-                        storage.pixels[d] = b
-                        storage.pixels[d + 1] = g
-                        storage.pixels[d + 2] = r
-                        storage.pixels[d + 3] = a
+
+                    let srcBytes = src.bindMemory(to: UInt8.self)
+                    let bigEndian = pixelFormat.isBigEndian
+                    var srcIndex = 0
+                    for row in 0..<rect.height {
+                        var d = (rect.y + row) * stride + rect.x * 4
+                        for _ in 0..<rect.width {
+                            let rawValue = Self.readPixelValue(bytes: srcBytes, offset: srcIndex, bpp: bpp, bigEndian: bigEndian)
+                            srcIndex += bpp
+                            let (b, g, r, a) = pixelFormat.toBGRA8(rawValue)
+                            dst[d] = b
+                            dst[d + 1] = g
+                            dst[d + 2] = r
+                            dst[d + 3] = a
+                            d += 4
+                        }
                     }
                 }
             }
@@ -153,17 +171,18 @@ public final class RFBFramebuffer: Sendable {
 
             let stride = storage.width * 4
             let rowByteCount = destRect.width * 4
-            // Copy into a temporary buffer to guarantee overlap safety in all directions.
-            var temp = [UInt8](repeating: 0, count: rowByteCount * destRect.height)
-            for row in 0..<destRect.height {
-                let srcOffset = (srcY + row) * stride + srcX * 4
-                let tmpOffset = row * rowByteCount
-                temp[tmpOffset..<(tmpOffset + rowByteCount)] = storage.pixels[srcOffset..<(srcOffset + rowByteCount)]
-            }
-            for row in 0..<destRect.height {
-                let dstOffset = (destRect.y + row) * stride + destRect.x * 4
-                let tmpOffset = row * rowByteCount
-                storage.pixels[dstOffset..<(dstOffset + rowByteCount)] = temp[tmpOffset..<(tmpOffset + rowByteCount)]
+            storage.pixels.withUnsafeMutableBytes { buf in
+                guard let base = buf.baseAddress else { return }
+                // memmove handles overlap within a row; walking rows bottom-up when the destination
+                // lies below the source keeps vertically overlapping rows from being overwritten
+                // before they are read.
+                let bottomUp = destRect.y > srcY
+                for step in 0..<destRect.height {
+                    let row = bottomUp ? destRect.height - 1 - step : step
+                    let srcOffset = (srcY + row) * stride + srcX * 4
+                    let dstOffset = (destRect.y + row) * stride + destRect.x * 4
+                    memmove(base + dstOffset, base + srcOffset, rowByteCount)
+                }
             }
         }
     }
@@ -172,200 +191,229 @@ public final class RFBFramebuffer: Sendable {
 
     public func applyZRLE(rect: RFBRect, uncompressedData: Data, pixelFormat: RFBPixelFormat) throws {
         guard !rect.isEmpty else { return }
-        let bytes = Array(uncompressedData)
-        var cursor = 0
-
         let cpixelMode = pixelFormat.cpixelMode
         let cpixelSize = cpixelMode.byteCount
-
-        func readByte() throws -> UInt8 {
-            guard cursor < bytes.count else {
-                throw RFBError.invalidData("ZRLE stream truncated at byte \(cursor)")
-            }
-            let b = bytes[cursor]
-            cursor += 1
-            return b
-        }
-
-        func readCPixel() throws -> (b: UInt8, g: UInt8, r: UInt8, a: UInt8) {
-            guard cursor + cpixelSize <= bytes.count else {
-                throw RFBError.invalidData("ZRLE stream truncated reading CPIXEL at byte \(cursor)")
-            }
-            let rawValue: UInt32
-            switch cpixelMode {
-            case .threeByteLeastSignificant:
-                if pixelFormat.isBigEndian {
-                    rawValue = (UInt32(bytes[cursor]) << 16)
-                        | (UInt32(bytes[cursor + 1]) << 8)
-                        | UInt32(bytes[cursor + 2])
-                } else {
-                    rawValue = UInt32(bytes[cursor])
-                        | (UInt32(bytes[cursor + 1]) << 8)
-                        | (UInt32(bytes[cursor + 2]) << 16)
-                }
-            case .threeByteMostSignificant:
-                if pixelFormat.isBigEndian {
-                    rawValue = (UInt32(bytes[cursor]) << 24)
-                        | (UInt32(bytes[cursor + 1]) << 16)
-                        | (UInt32(bytes[cursor + 2]) << 8)
-                } else {
-                    rawValue = (UInt32(bytes[cursor]) << 8)
-                        | (UInt32(bytes[cursor + 1]) << 16)
-                        | (UInt32(bytes[cursor + 2]) << 24)
-                }
-            case .fullPixel(let bpp):
-                rawValue = Self.readPixelValue(bytes: bytes, offset: cursor, bpp: bpp, bigEndian: pixelFormat.isBigEndian)
-            }
-            cursor += cpixelSize
-            return pixelFormat.toBGRA8(rawValue)
-        }
-
-        func readRunLength() throws -> Int {
-            var length = 1
-            while true {
-                let b = try readByte()
-                length += Int(b)
-                if b != 255 {
-                    break
-                }
-            }
-            return length
-        }
+        let bigEndian = pixelFormat.isBigEndian
+        // `[B, G, R]` little-endian 3-byte CPIXELs of `.bgra32` map straight onto BGRA8 bytes.
+        let isFastBGR24 = (pixelFormat == .bgra32) && cpixelMode == .threeByteLeastSignificant
 
         try lock.withLock { storage in
             try validate(rect: rect, in: storage)
-            let stride = storage.width * 4
+            let stride = storage.width
 
-            @inline(__always)
-            func writePixel(x: Int, y: Int, _ px: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)) {
-                let d = y * stride + x * 4
-                storage.pixels[d] = px.b
-                storage.pixels[d + 1] = px.g
-                storage.pixels[d + 2] = px.r
-                storage.pixels[d + 3] = px.a
-            }
+            try uncompressedData.withUnsafeBytes { (rawSrc: UnsafeRawBufferPointer) in
+                let bytes = rawSrc.bindMemory(to: UInt8.self)
+                let byteCount = bytes.count
+                var cursor = 0
 
-            var tileY = rect.y
-            while tileY < rect.y + rect.height {
-                let tileH = min(64, rect.y + rect.height - tileY)
-                var tileX = rect.x
-                while tileX < rect.x + rect.width {
-                    let tileW = min(64, rect.x + rect.width - tileX)
-                    let tilePixelCount = tileW * tileH
-                    let subencoding = try readByte()
-
-                    switch subencoding {
-                    case 0:
-                        // Raw tile
-                        for ty in 0..<tileH {
-                            for tx in 0..<tileW {
-                                let px = try readCPixel()
-                                writePixel(x: tileX + tx, y: tileY + ty, px)
-                            }
-                        }
-
-                    case 1:
-                        // Solid single-color tile
-                        let px = try readCPixel()
-                        for ty in 0..<tileH {
-                            for tx in 0..<tileW {
-                                writePixel(x: tileX + tx, y: tileY + ty, px)
-                            }
-                        }
-
-                    case 2...16:
-                        // Packed palette tile
-                        let paletteSize = Int(subencoding)
-                        var palette = [(b: UInt8, g: UInt8, r: UInt8, a: UInt8)]()
-                        palette.reserveCapacity(paletteSize)
-                        for _ in 0..<paletteSize {
-                            palette.append(try readCPixel())
-                        }
-
-                        let bitsPerIndex: Int
-                        let mask: UInt8
-                        if paletteSize == 2 {
-                            bitsPerIndex = 1
-                            mask = 0x01
-                        } else if paletteSize <= 4 {
-                            bitsPerIndex = 2
-                            mask = 0x03
-                        } else {
-                            bitsPerIndex = 4
-                            mask = 0x0F
-                        }
-
-                        for ty in 0..<tileH {
-                            var currentByte: UInt8 = 0
-                            var bitsRemaining = 0
-                            for tx in 0..<tileW {
-                                if bitsRemaining == 0 {
-                                    currentByte = try readByte()
-                                    bitsRemaining = 8
-                                }
-                                bitsRemaining -= bitsPerIndex
-                                let idx = Int((currentByte >> bitsRemaining) & mask)
-                                guard idx < palette.count else {
-                                    throw RFBError.invalidData("ZRLE packed palette index \(idx) out of bounds (\(palette.count))")
-                                }
-                                writePixel(x: tileX + tx, y: tileY + ty, palette[idx])
-                            }
-                        }
-
-                    case 128:
-                        // Plain RLE tile
-                        var written = 0
-                        while written < tilePixelCount {
-                            let px = try readCPixel()
-                            let runLength = try readRunLength()
-                            guard written + runLength <= tilePixelCount else {
-                                throw RFBError.invalidData("ZRLE plain RLE overflow: \(written + runLength) > \(tilePixelCount)")
-                            }
-                            for _ in 0..<runLength {
-                                let tx = written % tileW
-                                let ty = written / tileW
-                                writePixel(x: tileX + tx, y: tileY + ty, px)
-                                written += 1
-                            }
-                        }
-
-                    case 130...255:
-                        // Palette RLE tile
-                        let paletteSize = Int(subencoding) - 128
-                        var palette = [(b: UInt8, g: UInt8, r: UInt8, a: UInt8)]()
-                        palette.reserveCapacity(paletteSize)
-                        for _ in 0..<paletteSize {
-                            palette.append(try readCPixel())
-                        }
-
-                        var written = 0
-                        while written < tilePixelCount {
-                            let indexByte = try readByte()
-                            let isRun = (indexByte & 0x80) != 0
-                            let paletteIdx = Int(indexByte & 0x7F)
-                            guard paletteIdx < palette.count else {
-                                throw RFBError.invalidData("ZRLE palette RLE index \(paletteIdx) out of bounds (\(palette.count))")
-                            }
-                            let px = palette[paletteIdx]
-                            let runLength = isRun ? try readRunLength() : 1
-                            guard written + runLength <= tilePixelCount else {
-                                throw RFBError.invalidData("ZRLE palette RLE overflow: \(written + runLength) > \(tilePixelCount)")
-                            }
-                            for _ in 0..<runLength {
-                                let tx = written % tileW
-                                let ty = written / tileW
-                                writePixel(x: tileX + tx, y: tileY + ty, px)
-                                written += 1
-                            }
-                        }
-
-                    default:
-                        throw RFBError.invalidData("Invalid ZRLE tile subencoding: \(subencoding)")
+                func readByte() throws -> UInt8 {
+                    guard cursor < byteCount else {
+                        throw RFBError.invalidData("ZRLE stream truncated at byte \(cursor)")
                     }
-
-                    tileX += 64
+                    let b = bytes[cursor]
+                    cursor += 1
+                    return b
                 }
-                tileY += 64
+
+                func readCPixel() throws -> UInt32 {
+                    guard cursor + cpixelSize <= byteCount else {
+                        throw RFBError.invalidData("ZRLE stream truncated reading CPIXEL at byte \(cursor)")
+                    }
+                    defer { cursor += cpixelSize }
+                    if isFastBGR24 {
+                        return UInt32(bytes[cursor])
+                            | (UInt32(bytes[cursor + 1]) << 8)
+                            | (UInt32(bytes[cursor + 2]) << 16)
+                            | 0xFF00_0000
+                    }
+                    let rawValue: UInt32
+                    switch cpixelMode {
+                    case .threeByteLeastSignificant:
+                        if bigEndian {
+                            rawValue = (UInt32(bytes[cursor]) << 16)
+                                | (UInt32(bytes[cursor + 1]) << 8)
+                                | UInt32(bytes[cursor + 2])
+                        } else {
+                            rawValue = UInt32(bytes[cursor])
+                                | (UInt32(bytes[cursor + 1]) << 8)
+                                | (UInt32(bytes[cursor + 2]) << 16)
+                        }
+                    case .threeByteMostSignificant:
+                        if bigEndian {
+                            rawValue = (UInt32(bytes[cursor]) << 24)
+                                | (UInt32(bytes[cursor + 1]) << 16)
+                                | (UInt32(bytes[cursor + 2]) << 8)
+                        } else {
+                            rawValue = (UInt32(bytes[cursor]) << 8)
+                                | (UInt32(bytes[cursor + 1]) << 16)
+                                | (UInt32(bytes[cursor + 2]) << 24)
+                        }
+                    case .fullPixel(let bpp):
+                        rawValue = Self.readPixelValue(bytes: bytes, offset: cursor, bpp: bpp, bigEndian: bigEndian)
+                    }
+                    return Self.pack(pixelFormat.toBGRA8(rawValue))
+                }
+
+                func readRunLength() throws -> Int {
+                    var length = 1
+                    while true {
+                        let b = try readByte()
+                        length += Int(b)
+                        if b != 255 {
+                            break
+                        }
+                    }
+                    return length
+                }
+
+                try storage.pixels.withUnsafeMutableBufferPointer { byteBuffer in
+                  try byteBuffer.withMemoryRebound(to: UInt32.self) { pixelBuffer in
+                    guard let pixels = pixelBuffer.baseAddress else { return }
+
+                    var palette = [UInt32](repeating: 0, count: 128)
+
+                    var tileY = rect.y
+                    while tileY < rect.y + rect.height {
+                        let tileH = min(64, rect.y + rect.height - tileY)
+                        var tileX = rect.x
+                        while tileX < rect.x + rect.width {
+                            let tileW = min(64, rect.x + rect.width - tileX)
+                            let tilePixelCount = tileW * tileH
+                            let tileOrigin = pixels + tileY * stride + tileX
+                            let subencoding = try readByte()
+
+                            // Writes `count` copies of `px` starting at tile-linear index `start`.
+                            func fillRun(start: Int, count: Int, _ px: UInt32) {
+                                var index = start
+                                var remaining = count
+                                while remaining > 0 {
+                                    let ty = index / tileW
+                                    let tx = index - ty * tileW
+                                    let n = min(remaining, tileW - tx)
+                                    (tileOrigin + ty * stride + tx).update(repeating: px, count: n)
+                                    index += n
+                                    remaining -= n
+                                }
+                            }
+
+                            switch subencoding {
+                            case 0:
+                                // Raw tile
+                                if isFastBGR24 {
+                                    guard cursor + tilePixelCount * 3 <= byteCount else {
+                                        throw RFBError.invalidData("ZRLE stream truncated reading CPIXEL at byte \(cursor)")
+                                    }
+                                    for ty in 0..<tileH {
+                                        let row = tileOrigin + ty * stride
+                                        for tx in 0..<tileW {
+                                            row[tx] = UInt32(bytes[cursor])
+                                                | (UInt32(bytes[cursor + 1]) << 8)
+                                                | (UInt32(bytes[cursor + 2]) << 16)
+                                                | 0xFF00_0000
+                                            cursor += 3
+                                        }
+                                    }
+                                } else {
+                                    for ty in 0..<tileH {
+                                        let row = tileOrigin + ty * stride
+                                        for tx in 0..<tileW {
+                                            row[tx] = try readCPixel()
+                                        }
+                                    }
+                                }
+
+                            case 1:
+                                // Solid single-color tile
+                                let px = try readCPixel()
+                                for ty in 0..<tileH {
+                                    (tileOrigin + ty * stride).update(repeating: px, count: tileW)
+                                }
+
+                            case 2...16:
+                                // Packed palette tile
+                                let paletteSize = Int(subencoding)
+                                for i in 0..<paletteSize {
+                                    palette[i] = try readCPixel()
+                                }
+
+                                let bitsPerIndex: Int
+                                let mask: UInt8
+                                if paletteSize == 2 {
+                                    bitsPerIndex = 1
+                                    mask = 0x01
+                                } else if paletteSize <= 4 {
+                                    bitsPerIndex = 2
+                                    mask = 0x03
+                                } else {
+                                    bitsPerIndex = 4
+                                    mask = 0x0F
+                                }
+
+                                for ty in 0..<tileH {
+                                    let row = tileOrigin + ty * stride
+                                    var currentByte: UInt8 = 0
+                                    var bitsRemaining = 0
+                                    for tx in 0..<tileW {
+                                        if bitsRemaining == 0 {
+                                            currentByte = try readByte()
+                                            bitsRemaining = 8
+                                        }
+                                        bitsRemaining -= bitsPerIndex
+                                        let idx = Int((currentByte >> bitsRemaining) & mask)
+                                        guard idx < paletteSize else {
+                                            throw RFBError.invalidData("ZRLE packed palette index \(idx) out of bounds (\(paletteSize))")
+                                        }
+                                        row[tx] = palette[idx]
+                                    }
+                                }
+
+                            case 128:
+                                // Plain RLE tile
+                                var written = 0
+                                while written < tilePixelCount {
+                                    let px = try readCPixel()
+                                    let runLength = try readRunLength()
+                                    guard written + runLength <= tilePixelCount else {
+                                        throw RFBError.invalidData("ZRLE plain RLE overflow: \(written + runLength) > \(tilePixelCount)")
+                                    }
+                                    fillRun(start: written, count: runLength, px)
+                                    written += runLength
+                                }
+
+                            case 130...255:
+                                // Palette RLE tile
+                                let paletteSize = Int(subencoding) - 128
+                                for i in 0..<paletteSize {
+                                    palette[i] = try readCPixel()
+                                }
+
+                                var written = 0
+                                while written < tilePixelCount {
+                                    let indexByte = try readByte()
+                                    let isRun = (indexByte & 0x80) != 0
+                                    let paletteIdx = Int(indexByte & 0x7F)
+                                    guard paletteIdx < paletteSize else {
+                                        throw RFBError.invalidData("ZRLE palette RLE index \(paletteIdx) out of bounds (\(paletteSize))")
+                                    }
+                                    let px = palette[paletteIdx]
+                                    let runLength = isRun ? try readRunLength() : 1
+                                    guard written + runLength <= tilePixelCount else {
+                                        throw RFBError.invalidData("ZRLE palette RLE overflow: \(written + runLength) > \(tilePixelCount)")
+                                    }
+                                    fillRun(start: written, count: runLength, px)
+                                    written += runLength
+                                }
+
+                            default:
+                                throw RFBError.invalidData("Invalid ZRLE tile subencoding: \(subencoding)")
+                            }
+
+                            tileX += 64
+                        }
+                        tileY += 64
+                    }
+                  }
+                }
             }
         }
     }
@@ -382,8 +430,14 @@ public final class RFBFramebuffer: Sendable {
         }
     }
 
+    /// Packs BGRA8 components into the in-memory `[B, G, R, A]` order as a native little-endian `UInt32`.
     @inline(__always)
-    private static func readPixelValue(bytes: [UInt8], offset: Int, bpp: Int, bigEndian: Bool) -> UInt32 {
+    private static func pack(_ px: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)) -> UInt32 {
+        UInt32(px.b) | (UInt32(px.g) << 8) | (UInt32(px.r) << 16) | (UInt32(px.a) << 24)
+    }
+
+    @inline(__always)
+    private static func readPixelValue(bytes: UnsafeBufferPointer<UInt8>, offset: Int, bpp: Int, bigEndian: Bool) -> UInt32 {
         switch bpp {
         case 1:
             return UInt32(bytes[offset])

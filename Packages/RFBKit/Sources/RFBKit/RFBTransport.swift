@@ -42,54 +42,48 @@ public actor RFBBufferedStream {
         totalBytesWritten &+= data.count
     }
 
+    /// Reads larger than this (beyond what is already buffered) are assembled directly in the
+    /// returned `Data` instead of being staged through `buffer` and copied out again.
+    static let directReadThreshold = 65_536
+
     public func readExactly(_ count: Int) async throws -> Data {
         guard count > 0 else { return Data() }
 
-        while buffer.count - readOffset < count {
-            if isClosed {
-                throw RFBError.connectionClosed
-            }
-            compactIfNeeded()
-            let chunkSize = max(65_536, count - (buffer.count - readOffset))
-            let chunk = try await transport.readChunk(maxBytes: chunkSize)
-            if chunk.isEmpty {
-                throw RFBError.unexpectedEOF
-            }
-            totalBytesRead &+= chunk.count
-            buffer.append(contentsOf: chunk)
+        if count - (buffer.count - readOffset) >= Self.directReadThreshold {
+            return try await readLarge(count)
         }
 
+        try await fill(count)
         let start = readOffset
-        let end = start + count
-        readOffset = end
-        let result = Data(buffer[start..<end])
-        if readOffset == buffer.count {
-            buffer.removeAll(keepingCapacity: true)
-            readOffset = 0
-        } else if readOffset > 65_536 {
-            compactIfNeeded()
-        }
+        let result = Data(buffer[start..<(start + count)])
+        consume(count)
         return result
     }
 
     public func readUInt8() async throws -> UInt8 {
-        let data = try await readExactly(1)
-        return data[data.startIndex]
+        try await fill(1)
+        let value = buffer[readOffset]
+        consume(1)
+        return value
     }
 
     public func readUInt16() async throws -> UInt16 {
-        let data = try await readExactly(2)
-        let i = data.startIndex
-        return (UInt16(data[i]) << 8) | UInt16(data[i + 1])
+        try await fill(2)
+        let i = readOffset
+        let value = (UInt16(buffer[i]) << 8) | UInt16(buffer[i + 1])
+        consume(2)
+        return value
     }
 
     public func readUInt32() async throws -> UInt32 {
-        let data = try await readExactly(4)
-        let i = data.startIndex
-        return (UInt32(data[i]) << 24)
-            | (UInt32(data[i + 1]) << 16)
-            | (UInt32(data[i + 2]) << 8)
-            | UInt32(data[i + 3])
+        try await fill(4)
+        let i = readOffset
+        let value = (UInt32(buffer[i]) << 24)
+            | (UInt32(buffer[i + 1]) << 16)
+            | (UInt32(buffer[i + 2]) << 8)
+            | UInt32(buffer[i + 3])
+        consume(4)
+        return value
     }
 
     public func readInt32() async throws -> Int32 {
@@ -105,6 +99,65 @@ public actor RFBBufferedStream {
         return String(data: bytes, encoding: .utf8)
             ?? String(data: bytes, encoding: .isoLatin1)
             ?? ""
+    }
+
+    /// Reads transport chunks until at least `count` unread bytes are buffered.
+    private func fill(_ count: Int) async throws {
+        while buffer.count - readOffset < count {
+            if isClosed {
+                throw RFBError.connectionClosed
+            }
+            compactIfNeeded()
+            let chunkSize = max(65_536, count - (buffer.count - readOffset))
+            let chunk = try await transport.readChunk(maxBytes: chunkSize)
+            if chunk.isEmpty {
+                throw RFBError.unexpectedEOF
+            }
+            totalBytesRead &+= chunk.count
+            buffer.append(contentsOf: chunk)
+        }
+    }
+
+    /// Marks `count` buffered bytes as read.
+    private func consume(_ count: Int) {
+        readOffset += count
+        if readOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+        } else if readOffset > 65_536 {
+            compactIfNeeded()
+        }
+    }
+
+    /// Drains buffered bytes into a preallocated result, then appends transport chunks to it
+    /// directly. Bytes received past `count` stay buffered for the next read.
+    private func readLarge(_ count: Int) async throws -> Data {
+        var result = Data(capacity: count)
+        if readOffset < buffer.count {
+            result.append(contentsOf: buffer[readOffset..<buffer.count])
+        }
+        buffer.removeAll(keepingCapacity: true)
+        readOffset = 0
+
+        while result.count < count {
+            if isClosed {
+                throw RFBError.connectionClosed
+            }
+            let needed = count - result.count
+            let chunk = try await transport.readChunk(maxBytes: max(65_536, needed))
+            if chunk.isEmpty {
+                throw RFBError.unexpectedEOF
+            }
+            totalBytesRead &+= chunk.count
+            if chunk.count <= needed {
+                result.append(chunk)
+            } else {
+                let split = chunk.startIndex + needed
+                result.append(chunk[chunk.startIndex..<split])
+                buffer.append(contentsOf: chunk[split..<chunk.endIndex])
+            }
+        }
+        return result
     }
 
     private func compactIfNeeded() {

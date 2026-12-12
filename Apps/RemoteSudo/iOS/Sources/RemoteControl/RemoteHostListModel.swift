@@ -327,7 +327,7 @@ final class RemoteHostListModel {
             case .unsupportedProtocolVersion, .invalidProtocolVersion:
                 return RemoteProbeFailure(kind: .other, message: "포트 \(port)에서 화면 공유가 아닌 서비스가 응답했습니다.")
             case .connectionClosed, .unexpectedEOF:
-                return RemoteProbeFailure(kind: .screenSharingOff, message: "Mac이 화면 공유 연결을 닫았습니다.")
+                return RemoteProbeFailure(kind: .other, message: "화면 공유 정보를 받기 전에 연결이 끊겼습니다. Mac 주소와 포트를 확인하세요.")
             default:
                 break
             }

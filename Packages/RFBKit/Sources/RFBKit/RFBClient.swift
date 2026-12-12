@@ -39,6 +39,11 @@ public actor RFBClient {
     private let handshakeTimeoutSeconds: TimeInterval
 
     private var state: RFBConnectionState = .disconnected
+    public enum HandshakeStage: Sendable {
+        case banner, securityOffer, challenge, loginResult, desktop
+    }
+
+    public private(set) var handshakeStage: HandshakeStage = .banner
     private var handshakeTimedOut = false
     private var serverInfo: RFBServerInfo?
     private var activePixelFormat: RFBPixelFormat = .bgra32
@@ -109,6 +114,7 @@ public actor RFBClient {
     /// and starts the background server message receive loop.
     @discardableResult
     public func connect() async throws -> RFBServerInfo {
+        handshakeStage = .banner
         handshakeTimedOut = false
         updateState(.connecting)
 
@@ -133,6 +139,7 @@ public actor RFBClient {
             try await stream.write(RFBProtocolVersion.v3_8.wireData)
 
             // 2. Security negotiation (RFB 3.8)
+            handshakeStage = .securityOffer
             updateState(.authenticating)
             let securityTypeCount = Int(try await stream.readUInt8())
             if securityTypeCount == 0 {
@@ -145,20 +152,26 @@ public actor RFBClient {
             try await stream.write(Data([chosenType.rawValue]))
 
             // 3. Perform chosen authentication
+            handshakeStage = .challenge
             try await authenticate(securityType: chosenType)
 
             // 4. SecurityResult (RFC 6143 §7.1.3)
+            handshakeStage = .loginResult
             let securityResult = try await stream.readUInt32()
             if securityResult != 0 {
-                let reason = try await stream.readRFBString()
+                // SecurityResult already rejected the login. Some servers close
+                // without the optional diagnostic text.
+                let reason = (try? await stream.readRFBString()) ?? ""
                 throw RFBError.authenticationFailed(reason)
             }
 
             // 5. ClientInit & ServerInit
+            handshakeStage = .desktop
             try await stream.write(RFBWireCodec.encodeClientInit(shared: configuration.sharedSession))
 
             let width = Int(try await stream.readUInt16())
             let height = Int(try await stream.readUInt16())
+            try validateDesktop(width: width, height: height)
             let serverPixelFormat = try RFBPixelFormat.decode(from: try await stream.readExactly(16))
             let desktopName = try await stream.readRFBString()
 
@@ -227,16 +240,28 @@ public actor RFBClient {
 
     // MARK: - Client Input & Control Messages
 
+    public func sendInput(_ events: [RFBInputQueue.Event]) async throws {
+        guard case .connected = state, !events.isEmpty else { return }
+        var batch = Data(capacity: events.count * 8)
+        for event in events {
+            switch event {
+            case let .key(sym, down):
+                batch.append(RFBWireCodec.encodeKeyEvent(keySym: sym, down: down))
+            case let .motion(mask, x, y), let .pointer(mask, x, y):
+                batch.append(RFBWireCodec.encodePointerEvent(
+                    buttons: mask, x: UInt16(clamping: min(x, fbWidth - 1)),
+                    y: UInt16(clamping: min(y, fbHeight - 1))))
+            }
+        }
+        try await stream.write(batch)
+    }
+
     public func sendKeyEvent(keySym: UInt32, down: Bool) async throws {
-        guard case .connected = state else { return }
-        try await stream.write(RFBWireCodec.encodeKeyEvent(keySym: keySym, down: down))
+        try await sendInput([.key(keySym, down)])
     }
 
     public func sendPointerEvent(buttons: RFBPointerButtonMask, x: Int, y: Int) async throws {
-        guard case .connected = state else { return }
-        let clampedX = UInt16(max(0, min(x, max(0, fbWidth - 1))))
-        let clampedY = UInt16(max(0, min(y, max(0, fbHeight - 1))))
-        try await stream.write(RFBWireCodec.encodePointerEvent(buttons: buttons, x: clampedX, y: clampedY))
+        try await sendInput([.pointer(buttons, x, y)])
     }
 
     public func sendClientCutText(_ text: String) async throws {
@@ -370,6 +395,14 @@ public actor RFBClient {
         }
     }
 
+    // Validate dimensions and payload lengths before reserving transport or texture storage.
+    private func validateDesktop(width: Int, height: Int) throws {
+        guard width > 0, height > 0, width <= 16_384, height <= 16_384,
+              width * height <= 64 * 1024 * 1024 else {
+            throw RFBError.invalidData("Unsupported desktop size: \(width)×\(height)")
+        }
+    }
+
     private func handleFramebufferUpdate() async throws {
         debugStage = "fbu-hdr"
         _ = try await stream.readUInt8() // padding
@@ -395,6 +428,17 @@ public actor RFBClient {
 
             let rect = RFBRect(x: x, y: y, width: width, height: height)
 
+            if encoding == .desktopSize {
+                try validateDesktop(width: width, height: height)
+            } else if x + width > fbWidth || y + height > fbHeight {
+                throw RFBError.invalidData("Update outside the current desktop")
+            }
+
+            // Overlap the next request's round trip with the current pixel payload.
+            // A resize instead needs a full request using the new dimensions.
+            if rectIndex == 0 && encoding != .desktopSize {
+                try await requestFramebufferUpdate(incremental: true)
+            }
             switch encoding {
             case .raw:
                 let byteCount = width * height * activePixelFormat.bytesPerPixel
@@ -418,6 +462,7 @@ public actor RFBClient {
             case .zlib:
                 debugStage = "zlib-len"
                 let length = Int(try await stream.readUInt32())
+                guard length <= 256 * 1024 * 1024 else { throw RFBError.invalidData("Oversized compressed update") }
                 debugStage = "zlib-read(\(length))"
                 let compressed = try await stream.readExactly(length)
                 guard let decompressor = zlibDecompressor else {
@@ -434,6 +479,7 @@ public actor RFBClient {
             case .zrle:
                 debugStage = "zrle-len"
                 let length = Int(try await stream.readUInt32())
+                guard length <= 256 * 1024 * 1024 else { throw RFBError.invalidData("Oversized compressed update") }
                 debugStage = "zrle-read(\(length))"
                 let compressed = try await stream.readExactly(length)
                 guard let decompressor = zrleDecompressor else {
@@ -465,7 +511,9 @@ public actor RFBClient {
 
         // Request the next update immediately (non-incremental after resize, incremental otherwise).
         debugStage = "fbu-req"
-        try await requestFramebufferUpdate(incremental: !didResize)
+        if didResize || rectCount == 0 {
+            try await requestFramebufferUpdate(incremental: !didResize)
+        }
         debugStage = "fbu-done"
     }
 

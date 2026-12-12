@@ -73,6 +73,52 @@ final class KCSecretMacAppModel: ObservableObject {
     private let authRecorder: MacAuthMethodRecorder
     private let remoteEndpointCache: MacRemoteEndpointCache
     private var activePairingPrivateKey: Curve25519.KeyAgreement.PrivateKey?
+    private let displayControl = MacDisplayControl()
+    private var displayListener: SealedFrameListener<DisplayControl.Packet>?
+    @Published private(set) var displayControlEnabled = false
+    @Published private(set) var startingDisplayControl = false
+
+    func setDisplayControl(_ enabled: Bool) async {
+        guard enabled else { stopDisplayControl(); return }
+        guard displayListener == nil else { return }
+        startingDisplayControl = true
+        defer { startingDisplayControl = false }
+        let listener = SealedFrameListener<DisplayControl.Packet>(
+            reusable: true, connectionTimeout: 6,
+            open: { try JSONDecoder().decode(DisplayControl.Packet.self, from: $0) },
+            handler: { [weak self] packet in
+                await self?.displayReply(packet) ?? SealedFrameReply(false, finishes: false)
+            }
+        )
+        displayListener = listener
+        do {
+            _ = try await listener.start(port: DisplayControl.port)
+            guard displayListener === listener else { return }
+            displayControlEnabled = true
+        } catch {
+            stopDisplayControl()
+            setBanner(.error, "해상도 변경 요청을 받을 수 없습니다. 포트 \(DisplayControl.port)을 확인하세요.")
+        }
+    }
+
+    private func displayReply(_ packet: DisplayControl.Packet) -> SealedFrameReply {
+        guard displayControlEnabled,
+              let request = try? packet.request(mac: localDeviceID, lookup: { id in
+                  deviceKeyStore.list().first { $0.deviceID == id && id != localDeviceID }?.publicKeyX963
+              }),
+              let reply = try? DisplayControl.Packet(
+                  DisplayControl.Reply(request, result: displayControl.handle(request)), signer: identity.signer
+              ) else { return SealedFrameReply(false, finishes: false) }
+        return SealedFrameReply(reply, finishes: false)
+    }
+
+    private func stopDisplayControl() {
+        displayControlEnabled = false
+        displayListener?.stop()
+        displayListener = nil
+        displayControl.stop()
+    }
+
     private var pairingListener: PairingKeyListener?
     private var pairingExpiryTask: Task<Void, Never>?
     private let localHostName: String
@@ -1236,6 +1282,7 @@ final class KCSecretMacAppModel: ObservableObject {
     func prepareForQuit() {
         guard !didPrepareForQuit else { return }
         didPrepareForQuit = true
+        stopDisplayControl()
         periodicSyncTask?.cancel()
         remoteUnlockTask?.cancel()
         core.proxyAuth.cancel()

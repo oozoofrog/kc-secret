@@ -18,6 +18,10 @@ final class VNCMetalRenderer: NSObject, MTKViewDelegate {
     private let pipelineState: MTLRenderPipelineState?
     private var texture: MTLTexture?
     private var isDrawing = false
+    private var needsRender = true
+    private var submitted: MTLCommandBuffer?
+    private var pendingRects: [RFBRect] = []
+    private var pendingFramebuffer: RFBFramebuffer?
 
     private(set) var drawCount: Int = 0
     var hasPipeline: Bool { pipelineState != nil }
@@ -92,22 +96,18 @@ final class VNCMetalRenderer: NSObject, MTKViewDelegate {
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0)
         view.autoResizeDrawable = true
-        view.isPaused = true
-        view.enableSetNeedsDisplay = true
+        view.preferredFramesPerSecond = view.window?.windowScene?.screen.maximumFramesPerSecond ?? 60
+        view.enableSetNeedsDisplay = false
+        view.isPaused = false
         view.framebufferOnly = true
         view.delegate = self
         requestRender()
     }
 
-    /// Triggers an immediate Metal redraw on UIKit where `setNeedsDisplay()` alone on a paused
-    /// `MTKView` can be coalesced or skipped until the next layout pass.
+    // MTKView consumes at most one update per display tick. Idle ticks never
+    // acquire a drawable, and multiple packets share a single presentation.
     func requestRender() {
-        guard let view = mtkView, !isDrawing else { return }
-        view.setNeedsDisplay()
-        view.layer.setNeedsDisplay()
-        if view.window != nil, view.bounds.width > 0, view.bounds.height > 0 {
-            view.draw()
-        }
+        needsRender = true
     }
 
     /// Reallocates the backing Metal texture when the remote framebuffer resizes and uploads full contents.
@@ -133,8 +133,10 @@ final class VNCMetalRenderer: NSObject, MTKViewDelegate {
             desc.usage = [.shaderRead]
             desc.storageMode = .shared
             texture = device.makeTexture(descriptor: desc)
+            guard texture != nil else { return }
         }
 
+        pendingRects.removeAll(keepingCapacity: true)
         uploadDirtyRects([RFBRect(x: 0, y: 0, width: width, height: height)], from: framebuffer)
     }
 
@@ -150,8 +152,20 @@ final class VNCMetalRenderer: NSObject, MTKViewDelegate {
             return
         }
 
-        guard let texture else { return }
+        pendingFramebuffer = framebuffer
+        if pendingRects.count + rects.count > 256 {
+            pendingRects = [RFBRect(x: 0, y: 0, width: fbWidth, height: fbHeight)]
+        } else {
+            pendingRects.append(contentsOf: rects)
+        }
+        requestRender()
+    }
 
+    private func flushPixels() {
+        guard let framebuffer = pendingFramebuffer, let texture else { return }
+        let rects = pendingRects
+        pendingRects = []
+        pendingFramebuffer = nil
         framebuffer.withLockedPixels { width, height, baseAddress, bytesPerRow in
             guard let baseAddress, width == texture.width, height == texture.height else { return }
 
@@ -175,10 +189,11 @@ final class VNCMetalRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        requestRender()
     }
 
     func clearTexture() {
+        pendingRects = []
+        pendingFramebuffer = nil
         texture = nil
         drawCount = 0
         transform.framebufferSize = .zero
@@ -194,6 +209,11 @@ final class VNCMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
+        guard needsRender else { return }
+        // Never overwrite shared pixels the GPU is still sampling.
+        if let submitted, submitted.status != .completed && submitted.status != .error { return }
+        submitted = nil
+        flushPixels()
         isDrawing = true
         defer { isDrawing = false }
 
@@ -223,6 +243,8 @@ final class VNCMetalRenderer: NSObject, MTKViewDelegate {
 
         encoder.endEncoding()
         commandBuffer.present(drawable)
+        submitted = commandBuffer
+        needsRender = false
         commandBuffer.commit()
     }
 }

@@ -1,130 +1,120 @@
 import Compression
 import Foundation
+import zlib
 
-/// Persistent RFC 1950 zlib stream decompressor backed by Apple's `Compression` framework (`COMPRESSION_ZLIB`).
+/// Persistent RFC 1950 zlib stream decompressor backed by the system zlib (`libz`) `inflate`.
 ///
 /// Per RFC 6143 §7.7.6, ZRLE maintains a single zlib stream across all ZRLE rectangles for the lifetime
-/// of an RFB connection, flushed with `Z_SYNC_FLUSH` after each rectangle.
+/// of an RFB connection, flushed with `Z_SYNC_FLUSH` after each rectangle. `inflate` parses the
+/// RFC 1950 header itself, so a header split across rectangles needs no special handling.
 ///
-/// Apple's `COMPRESSION_ZLIB` codec operates on raw RFC 1951 deflate streams (without the 2-byte
-/// RFC 1950 zlib header or 4-byte Adler-32 trailer). This wrapper strips the initial RFC 1950 header
-/// on the first chunk and feeds all subsequent deflate payloads through a persistent `compression_stream`.
+/// `libz` replaced Apple's `Compression` (`COMPRESSION_ZLIB`) here because it inflated the same
+/// streams 1.4–1.6x faster (see `RFBPerformanceTests`).
 public final class RFBZlibDecompressor {
-    private let streamPtr: UnsafeMutablePointer<compression_stream>
-    private var isInitialized = false
-    private var hasConsumedZlibHeader = false
-    private var headerBytes: [UInt8] = []
-    private var remainingDictBytes = 0
+    /// Default ceiling for the bytes one `decompress(_:)` call may produce (256 MiB).
+    /// A 5120x2880 BGRA frame is about 56 MiB, so this only trips on corrupt or hostile input.
+    public static let defaultMaxOutputBytes = 256 << 20
 
-    public init() throws {
-        let ptr = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
-        memset(ptr, 0, MemoryLayout<compression_stream>.size)
-        let status = compression_stream_init(ptr, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
-        guard status == COMPRESSION_STATUS_OK else {
+    /// The output buffer starts at `4 x input` (a typical ratio for ZRLE), clamped to this range,
+    /// and doubles when full, so a large compressed chunk cannot reserve memory up front.
+    static let minInitialOutputBytes = 64 << 10
+    static let maxInitialOutputBytes = 4 << 20
+
+    private let streamPtr: UnsafeMutablePointer<z_stream>
+    private let maxOutputBytes: Int
+
+    /// - Parameter maxOutputBytes: Upper bound for the output of a single `decompress(_:)` call.
+    ///   A chunk whose output reaches it throws ``RFBError/decompressionFailed(_:)``.
+    public init(maxOutputBytes: Int = RFBZlibDecompressor.defaultMaxOutputBytes) throws {
+        guard maxOutputBytes > 0, maxOutputBytes <= Int(UInt32.max) else {
+            throw RFBError.decompressionFailed("maxOutputBytes out of range: \(maxOutputBytes)")
+        }
+        self.maxOutputBytes = maxOutputBytes
+        let ptr = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
+        ptr.initialize(to: z_stream())
+        let status = inflateInit_(ptr, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        guard status == Z_OK else {
+            ptr.deinitialize(count: 1)
             ptr.deallocate()
-            throw RFBError.decompressionFailed("compression_stream_init failed with status \(status.rawValue)")
+            throw RFBError.decompressionFailed("inflateInit failed with status \(status)")
         }
         self.streamPtr = ptr
-        self.isInitialized = true
     }
 
     deinit {
-        if isInitialized {
-            compression_stream_destroy(streamPtr)
-        }
+        inflateEnd(streamPtr)
+        streamPtr.deinitialize(count: 1)
         streamPtr.deallocate()
     }
 
     /// Decompresses the next ZRLE chunk using the persistent stream state.
     public func decompress(_ compressedChunk: Data) throws -> Data {
-        guard isInitialized else {
-            throw RFBError.decompressionFailed("Decompressor stream is not initialized")
-        }
         guard !compressedChunk.isEmpty else {
             return Data()
         }
-
-        let bytes = Array(compressedChunk)
-        var offset = 0
-
-        // Consume RFC 1950 zlib header once at the start of the connection stream.
-        if !hasConsumedZlibHeader {
-            while headerBytes.count < 2 && offset < bytes.count {
-                headerBytes.append(bytes[offset])
-                offset += 1
-            }
-            if headerBytes.count < 2 {
-                return Data()
-            }
-            let cmf = headerBytes[0]
-            let flg = headerBytes[1]
-            let cm = cmf & 0x0F
-            let check = (UInt16(cmf) << 8) | UInt16(flg)
-            guard cm == 8, check % 31 == 0 else {
-                throw RFBError.decompressionFailed(
-                    String(format: "Invalid RFC 1950 zlib header: 0x%02X 0x%02X", cmf, flg)
-                )
-            }
-            if (flg & 0x20) != 0 {
-                remainingDictBytes = 4
-            }
-            hasConsumedZlibHeader = true
+        guard compressedChunk.count <= Int(UInt32.max) else {
+            throw RFBError.decompressionFailed("Compressed chunk too large: \(compressedChunk.count) bytes")
         }
 
-        if remainingDictBytes > 0 {
-            let skip = min(remainingDictBytes, bytes.count - offset)
-            offset += skip
-            remainingDictBytes -= skip
-            if remainingDictBytes > 0 {
-                return Data()
+        return try compressedChunk.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Data in
+            let input = raw.bindMemory(to: Bytef.self)
+            streamPtr.pointee.next_in = UnsafeMutablePointer(mutating: input.baseAddress)
+            streamPtr.pointee.avail_in = uInt(input.count)
+            defer {
+                streamPtr.pointee.next_in = nil
+                streamPtr.pointee.avail_in = 0
+                streamPtr.pointee.next_out = nil
+                streamPtr.pointee.avail_out = 0
             }
-        }
 
-        guard offset < bytes.count else {
-            return Data()
-        }
-
-        let payloadCount = bytes.count - offset
-        var output = Data()
-        let chunkSize = 65_536
-        var outBuffer = [UInt8](repeating: 0, count: chunkSize)
-
-        try bytes.withUnsafeBufferPointer { rawBuf in
-            guard let base = rawBuf.baseAddress else { return }
-            streamPtr.pointee.src_ptr = base.advanced(by: offset)
-            streamPtr.pointee.src_size = payloadCount
+            // Inflate straight into the returned buffer, doubling it whenever it fills, up to
+            // `maxOutputBytes`. The multiply is clamped first so a huge `input.count` cannot overflow.
+            let estimate = input.count > Self.maxInitialOutputBytes / 4 ? Self.maxInitialOutputBytes : input.count * 4
+            var output = Data(count: min(maxOutputBytes, max(Self.minInitialOutputBytes, estimate)))
+            var produced = 0
 
             while true {
-                let status: compression_status = outBuffer.withUnsafeMutableBufferPointer { dstBuf in
-                    streamPtr.pointee.dst_ptr = dstBuf.baseAddress!
-                    streamPtr.pointee.dst_size = chunkSize
-                    return compression_stream_process(streamPtr, 0)
+                if produced == output.count {
+                    guard output.count < maxOutputBytes else {
+                        throw RFBError.decompressionFailed(
+                            "Decompressed chunk exceeds \(maxOutputBytes) bytes"
+                        )
+                    }
+                    output.count = min(maxOutputBytes, output.count * 2)
                 }
-
-                let produced = chunkSize - streamPtr.pointee.dst_size
-                if produced > 0 {
-                    output.append(contentsOf: outBuffer[0..<produced])
+                let capacity = output.count
+                let status: Int32 = output.withUnsafeMutableBytes { dst in
+                    streamPtr.pointee.next_out = dst.bindMemory(to: Bytef.self).baseAddress! + produced
+                    streamPtr.pointee.avail_out = uInt(capacity - produced)
+                    return inflate(streamPtr, Z_SYNC_FLUSH)
                 }
+                let outputFull = streamPtr.pointee.avail_out == 0
+                produced = capacity - Int(streamPtr.pointee.avail_out)
 
                 switch status {
-                case COMPRESSION_STATUS_OK:
-                    // Keep draining if output buffer filled up or input remains.
-                    if produced == chunkSize || streamPtr.pointee.src_size > 0 {
+                case Z_OK:
+                    if outputFull || streamPtr.pointee.avail_in > 0 {
                         continue
                     }
-                    return
-
-                case COMPRESSION_STATUS_END:
-                    // Deflate stream reached final block (remaining bytes, if any, are RFC 1950 Adler-32 trailer).
-                    return
-
+                case Z_BUF_ERROR:
+                    // No progress possible: either the output filled (grow and retry) or all input
+                    // is consumed and the rest of the stream arrives with the next rectangle.
+                    if outputFull {
+                        continue
+                    }
+                case Z_STREAM_END:
+                    // Final deflate block; any later bytes of this chunk are ignored.
+                    break
                 default:
-                    throw RFBError.decompressionFailed("compression_stream_process failed with status \(status.rawValue)")
+                    let message = streamPtr.pointee.msg.map { String(cString: $0) } ?? "no message"
+                    throw RFBError.decompressionFailed("inflate failed with status \(status): \(message)")
                 }
+                break
             }
-        }
 
-        return output
+            output.count = produced
+            return output
+        }
     }
 }
 

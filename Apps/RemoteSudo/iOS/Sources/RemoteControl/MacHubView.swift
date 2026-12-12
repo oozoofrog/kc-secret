@@ -101,6 +101,7 @@ struct MacHubView: View {
             .fullScreenCover(item: $activeSessionProfile) { profile in
                 VNCSessionView(
                     profile: profile,
+                    displayRequest: { try await model.displayRequest($0, profile: profile) },
                     passwordProvider: { try await hosts.resolvePassword(for: $0) },
                     onConnected: { hosts.markConnected($0) },
                     onClose: { activeSessionProfile = nil }
@@ -297,15 +298,7 @@ struct MacHubView: View {
                 notice: "Tailscale 주소가 아니어서 연결을 막았습니다. Tailscale IP나 MagicDNS 이름으로 바꾸세요."
             )
         default:
-            if hosts.hasUsableCredential(profile) {
-                launch(profile)
-            } else {
-                editorRequest = MacEditorRequest(
-                    profile: profile,
-                    isNew: false,
-                    notice: "화면 제어에 쓸 macOS 계정 암호를 저장하거나 보관함 항목을 연결하세요."
-                )
-            }
+            launch(profile)
         }
     }
 
@@ -398,7 +391,7 @@ struct MacCredentialSummary: Equatable {
         } else if hasStoredPassword {
             self.init(title: "Keychain 암호 저장됨", systemImage: "key.horizontal.fill", tone: .success)
         } else {
-            self.init(title: "암호 없음", systemImage: "lock.trianglebadge.exclamationmark", tone: .warning)
+            self.init(title: "연결할 때 암호 입력", systemImage: "lock.trianglebadge.exclamationmark", tone: .warning)
         }
     }
 

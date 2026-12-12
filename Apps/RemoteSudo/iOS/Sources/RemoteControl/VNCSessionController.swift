@@ -84,8 +84,11 @@ final class VNCSessionController {
     private(set) var connectionState: RFBConnectionState = .disconnected
     private(set) var remoteSize: CGSize = .zero
     private(set) var lastClipboardNotice: String?
-    private(set) var framesReceived: Int = 0
-    private(set) var rectsReceived: Int = 0
+    @ObservationIgnored private var statisticsStart = ContinuousClock.now
+    @ObservationIgnored private var previousDrawCount = 0
+    private(set) var drawsPerSecond = 0
+    @ObservationIgnored private(set) var framesReceived: Int = 0
+    @ObservationIgnored private(set) var rectsReceived: Int = 0
     private(set) var renderedDraws: Int = 0
     private(set) var hasNonBlackPixels: Bool = false
     private(set) var rfbDebugLine: String = ""
@@ -97,8 +100,14 @@ final class VNCSessionController {
     var cursorPosition: CGPoint = .zero
     var isSoftwareKeyboardVisible: Bool = false
 
+    private(set) var needsLogin = false
+    private(set) var loginNotice: String?
     private var client: RFBClient?
+    var showDisplayHelp = false
+    private var displayTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
+    private var inputQueue = RFBInputQueue()
+    private var inputTask: Task<Void, Never>?
     private var activeButtons: RFBPointerButtonMask = []
     private let passwordProvider: @MainActor (RemoteHostProfile) async throws -> String
     private let onConnected: @MainActor (UUID) -> Void
@@ -123,7 +132,7 @@ final class VNCSessionController {
         guard isConnected else { return nil }
         let pso = renderer.hasPipeline ? "PSO:OK" : "PSO:NIL"
         let px = hasNonBlackPixels ? "PX" : "BLK"
-        return "F\(framesReceived)/R\(rectsReceived)/D\(renderedDraws) \(px) \(pso) \(serverPixelFormatSummary) | \(rfbDebugLine)"
+        return "그리기 \(drawsPerSecond)/s · F\(framesReceived)/R\(rectsReceived)/D\(renderedDraws) \(px) \(pso) \(serverPixelFormatSummary) | \(rfbDebugLine)"
         #else
         return nil
         #endif
@@ -135,12 +144,14 @@ final class VNCSessionController {
         case .connecting: return "\(profile.endpointSummary)에 연결 중…"
         case .authenticating: return "인증 중 · \(profile.authKind.koreanTitle)…"
         case .connected(let info):
-            return "연결됨 · \(info.width)×\(info.height)"
+            let width = remoteSize == .zero ? info.width : Int(remoteSize.width)
+            let height = remoteSize == .zero ? info.height : Int(remoteSize.height)
+            return "연결됨 · \(width)×\(height)"
         case .failed(let message): return message
         }
     }
 
-    func connect() {
+    func connect(username: String? = nil, password suppliedPassword: String? = nil) {
         disconnect()
 
         // Fail closed before any socket is opened when the host policy demands a Tailscale peer.
@@ -150,13 +161,29 @@ final class VNCSessionController {
         }
 
         connectionState = .connecting
-        let profile = profile
+        var profile = self.profile
+        if let username { profile.username = username.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if profile.authKind.requiresUsername && profile.username.isEmpty {
+            needsLogin = true
+            return
+        }
         eventTask = Task { [weak self] in
             let password: String
             do {
-                password = profile.authKind.requiresPassword
-                    ? try await self?.passwordProvider(profile) ?? ""
-                    : ""
+                if let suppliedPassword {
+                    password = suppliedPassword
+                } else {
+                    password = profile.authKind.requiresPassword
+                        ? try await self?.passwordProvider(profile) ?? ""
+                        : ""
+                }
+                if profile.authKind.requiresPassword && password.isEmpty {
+                    throw RemoteCredentialError.missingPassword
+                }
+            } catch RemoteCredentialError.missingPassword {
+                guard !Task.isCancelled else { return }
+                self?.needsLogin = true
+                return
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.connectionState = .failed("암호를 가져오지 못했습니다. \(error.localizedDescription)")
@@ -180,19 +207,69 @@ final class VNCSessionController {
         client = newClient
 
         let stream = await newClient.events()
-        let connectTask = Task {
-            try? await newClient.connect()
-        }
-        for await event in stream {
-            guard !Task.isCancelled else { break }
+        guard !Task.isCancelled else { return }
+        let connectTask = Task { try await newClient.connect() }
+        defer { connectTask.cancel() }
+        // The first event is the fresh client's disconnected snapshot.
+        for await event in stream.dropFirst() {
+            guard !Task.isCancelled, client === newClient else { return }
             handleEvent(event, from: newClient)
+            switch event {
+            case .stateChanged(.failed):
+                let result = await connectTask.result
+                let stage = await newClient.handshakeStage
+                guard !Task.isCancelled, client === newClient else { return }
+                if case .failure(let error as RFBError) = result {
+                    explainFailure(error, stage: stage)
+                }
+                client = nil
+                return
+            case .stateChanged(.disconnected):
+                client = nil
+                return
+            default: break
+            }
         }
-        connectTask.cancel()
+    }
+
+    private func explainFailure(_ error: RFBError, stage: RFBClient.HandshakeStage) {
+        switch error {
+        case .authenticationFailed, .invalidCredentials:
+            loginNotice = "로그인하지 못했습니다. 계정과 암호, Mac의 화면 공유 허용 사용자를 확인하세요."
+            needsLogin = profile.authKind.requiresPassword
+        case .unexpectedEOF, .connectionClosed:
+            switch stage {
+            case .banner, .securityOffer, .challenge:
+                connectionState = .failed("로그인 정보를 보내기 전에 연결이 끊겼습니다. 아래 주소와 포트가 Mac의 화면 공유 설정과 일치하는지 확인하세요.")
+            case .loginResult:
+                let message = "Mac에서 로그인 결과를 받기 전에 연결이 끊겼습니다. 계정과 화면 공유 권한을 확인한 뒤 다시 시도하세요."
+                connectionState = .failed(message)
+                loginNotice = message
+                needsLogin = profile.authKind.requiresPassword
+            case .desktop:
+                connectionState = .failed("로그인 후 Mac 화면 정보를 받는 중에 연결이 끊겼습니다. Mac에서 화면 공유 상태를 확인하세요.")
+            }
+        case .connectionTimeout:
+            connectionState = .failed("Mac의 응답 시간이 초과됐습니다. Mac을 깨우고 네트워크와 화면 공유 설정을 확인하세요.")
+        case .unsupportedSecurityTypes:
+            connectionState = .failed("이 Mac에서 선택한 인증 방식을 지원하지 않습니다. 연결 편집에서 인증 방식을 확인하세요.")
+        default: break
+        }
     }
 
     func disconnect() {
+        displayTask?.cancel()
+        displayTask = nil
+        showDisplayHelp = false
+        inputTask?.cancel()
+        inputTask = nil
+        inputQueue = RFBInputQueue()
         eventTask?.cancel()
         eventTask = nil
+        needsLogin = false
+        loginNotice = nil
+        remoteSize = .zero
+        isSoftwareKeyboardVisible = false
         stickyModifiers = []
         activeButtons = []
 
@@ -201,9 +278,13 @@ final class VNCSessionController {
         framesReceived = 0
         rectsReceived = 0
         renderedDraws = 0
+        drawsPerSecond = 0
+        previousDrawCount = 0
+        statisticsStart = .now
         hasNonBlackPixels = false
         rfbDebugLine = ""
         serverPixelFormatSummary = ""
+        renderer.transform.reset()
         renderer.clearTexture()
         connectionState = .disconnected
 
@@ -251,7 +332,8 @@ final class VNCSessionController {
         let nextX = min(max(cursorPosition.x + deltaInViewPoints.width * scaleX * gain, 0), remoteSize.width - 1)
         let nextY = min(max(cursorPosition.y + deltaInViewPoints.height * scaleY * gain, 0), remoteSize.height - 1)
         cursorPosition = CGPoint(x: nextX, y: nextY)
-        sendPointer(buttons: activeButtons, at: cursorPosition)
+        renderer.transform.reveal(cursorPosition)
+        enqueue(.motion(activeButtons, Int(nextX.rounded()), Int(nextY.rounded())))
     }
 
     func setCursorPosition(_ remotePoint: CGPoint, buttons: RFBPointerButtonMask? = nil) {
@@ -264,24 +346,17 @@ final class VNCSessionController {
         if let buttons {
             activeButtons = buttons
         }
-        sendPointer(buttons: activeButtons, at: clamped)
+        let x = Int(clamped.x.rounded()), y = Int(clamped.y.rounded())
+        enqueue(buttons == nil ? .motion(activeButtons, x, y) : .pointer(activeButtons, x, y))
     }
 
     func click(button: RFBPointerButtonMask, at remotePoint: CGPoint? = nil, count: Int = 1) {
         let target = remotePoint ?? cursorPosition
         cursorPosition = target
-        Task { [weak self] in
-            guard let self, let client = self.client else { return }
-            let x = Int(target.x.rounded())
-            let y = Int(target.y.rounded())
-            for _ in 0..<count {
-                try? await client.sendPointerEvent(buttons: button, x: x, y: y)
-                try? await Task.sleep(for: .milliseconds(25))
-                try? await client.sendPointerEvent(buttons: [], x: x, y: y)
-                if count > 1 {
-                    try? await Task.sleep(for: .milliseconds(35))
-                }
-            }
+        let x = Int(target.x.rounded()), y = Int(target.y.rounded())
+        for _ in 0..<count {
+            enqueue(.pointer(button, x, y))
+            enqueue(.pointer([], x, y))
         }
     }
 
@@ -292,7 +367,7 @@ final class VNCSessionController {
 
     func endDrag() {
         activeButtons = []
-        sendPointer(buttons: [], at: cursorPosition)
+        enqueue(.pointer([], Int(cursorPosition.x.rounded()), Int(cursorPosition.y.rounded())))
     }
 
     func scroll(deltaX: CGFloat, deltaY: CGFloat, at remotePoint: CGPoint? = nil) {
@@ -309,21 +384,27 @@ final class VNCSessionController {
             mask.insert(.scrollRight)
         }
         guard !mask.isEmpty else { return }
-        Task { [weak self] in
-            guard let self, let client = self.client else { return }
-            let x = Int(target.x.rounded())
-            let y = Int(target.y.rounded())
-            try? await client.sendPointerEvent(buttons: mask, x: x, y: y)
-            try? await client.sendPointerEvent(buttons: self.activeButtons, x: x, y: y)
-        }
+        let x = Int(target.x.rounded()), y = Int(target.y.rounded())
+        enqueue(.pointer(mask.union(activeButtons), x, y))
+        enqueue(.pointer(activeButtons, x, y))
     }
 
-    private func sendPointer(buttons: RFBPointerButtonMask, at point: CGPoint) {
-        guard let client else { return }
-        let x = Int(point.x.rounded())
-        let y = Int(point.y.rounded())
-        Task {
-            try? await client.sendPointerEvent(buttons: buttons, x: x, y: y)
+    private func enqueue(_ event: RFBInputQueue.Event) {
+        guard isConnected, let client else { return }
+        inputQueue.append(event)
+        guard inputTask == nil else { return }
+        inputTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.client === client { self.inputTask = nil } }
+            while !Task.isCancelled, self.client === client, !self.inputQueue.isEmpty {
+                do { try await client.sendInput(self.inputQueue.drain()) }
+                catch {
+                    guard !Task.isCancelled, self.client === client else { return }
+                    self.disconnect()
+                    self.connectionState = .failed("입력을 전송하지 못했습니다. 다시 연결하세요.")
+                    return
+                }
+            }
         }
     }
 
@@ -344,43 +425,24 @@ final class VNCSessionController {
     }
 
     func sendRawKeyEvent(keySym: UInt32, down: Bool) {
-        guard let client else { return }
-        Task {
-            try? await client.sendKeyEvent(keySym: keySym, down: down)
-        }
+        enqueue(.key(keySym, down))
     }
 
-    /// Sends a press+release key tap, automatically releasing latched on-screen modifiers afterwards.
     func tapKey(keySym: UInt32) {
-        let latched = stickyModifiers
-        stickyModifiers = []
-        Task { [weak self] in
-            guard let self, let client = self.client else { return }
-            try? await client.sendKeyEvent(keySym: keySym, down: true)
-            try? await Task.sleep(for: .milliseconds(20))
-            try? await client.sendKeyEvent(keySym: keySym, down: false)
-            for modSym in latched.keySyms {
-                try? await client.sendKeyEvent(keySym: modSym, down: false)
-            }
-        }
+        typeKeys([keySym])
     }
 
-    /// Types Unicode text from the software keyboard.
     func typeText(_ text: String) {
-        let latched = stickyModifiers
-        stickyModifiers = []
-        Task { [weak self] in
-            guard let self, let client = self.client else { return }
-            for scalar in text.unicodeScalars {
-                if let sym = RFBKeySym.fromUnicodeScalar(scalar) {
-                    try? await client.sendKeyEvent(keySym: sym, down: true)
-                    try? await client.sendKeyEvent(keySym: sym, down: false)
-                }
-            }
-            for modSym in latched.keySyms {
-                try? await client.sendKeyEvent(keySym: modSym, down: false)
-            }
+        typeKeys(text.unicodeScalars.compactMap { RFBKeySym.fromUnicodeScalar($0) })
+    }
+
+    private func typeKeys(_ symbols: [UInt32]) {
+        for sym in symbols {
+            enqueue(.key(sym, true))
+            enqueue(.key(sym, false))
         }
+        for modifier in stickyModifiers.keySyms { enqueue(.key(modifier, false)) }
+        stickyModifiers = []
     }
 
     // MARK: - Clipboard Sync
@@ -408,6 +470,25 @@ final class VNCSessionController {
 
     // MARK: - Event Handling
 
+    private func monitorFirstFrame(_ client: RFBClient) {
+        displayTask?.cancel()
+        displayTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, self?.client === client else { return }
+            // A full update after macOS starts capturing can replace a blank initial frame.
+            // Keep compression for a responsive server (a single raw 4K frame costs 32 MiB).
+            if self?.framesReceived == 0 {
+                try? await client.setEncodings([.raw, .copyRect, .desktopSize])
+            }
+            guard !Task.isCancelled else { return }
+            try? await client.requestFramebufferUpdate(incremental: false)
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self, self.client === client, self.isConnected,
+                  !self.hasNonBlackPixels else { return }
+            self.showDisplayHelp = true
+        }
+    }
+
     private func handleEvent(_ event: RFBEvent, from client: RFBClient) {
         switch event {
         case .stateChanged(let newState):
@@ -416,24 +497,10 @@ final class VNCSessionController {
                 let pf = info.serverPixelFormat
                 serverPixelFormatSummary = "pf:\(pf.bitsPerPixel)b/\(pf.depth)d/\(pf.isBigEndian ? "BE" : "LE")/r\(pf.redShift)g\(pf.greenShift)b\(pf.blueShift)"
                 onConnected(profile.id)
-                // Poll diagnostics while screen is still black and try Raw fallback if compressed frames are black or missing.
-                Task { [weak self] in
-                    for tick in 1...30 {
-                        try? await Task.sleep(for: .seconds(1))
-                        guard let self, self.isConnected, let activeClient = self.client else { return }
-                        self.rfbDebugLine = await activeClient.debugSnapshot()
-                        if self.hasNonBlackPixels { return }
-                        if tick == 3 {
-                            try? await activeClient.setEncodings([.raw, .copyRect])
-                            try? await activeClient.requestFramebufferUpdate(incremental: false)
-                        } else if tick == 7 {
-                            let cx = Int(self.remoteSize.width * 0.5)
-                            let cy = Int(self.remoteSize.height * 0.5)
-                            try? await activeClient.sendPointerEvent(buttons: [], x: cx, y: cy)
-                            try? await activeClient.requestFramebufferUpdate(incremental: false)
-                        }
-                    }
-                }
+                monitorFirstFrame(client)
+            } else {
+                displayTask?.cancel()
+                showDisplayHelp = false
             }
 
         case .framebufferResized(let width, let height):
@@ -447,13 +514,27 @@ final class VNCSessionController {
             rectsReceived &+= rects.count
             if !hasNonBlackPixels {
                 hasNonBlackPixels = client.framebuffer.hasNonBlackSample()
+                if hasNonBlackPixels {
+                    displayTask?.cancel()
+                    showDisplayHelp = false
+                }
             }
             renderer.uploadDirtyRects(rects, from: client.framebuffer)
-            renderedDraws = renderer.drawCount
-            Task { [weak self] in
-                guard let self else { return }
-                self.rfbDebugLine = await client.debugSnapshot()
+            #if DEBUG
+            let elapsed = ContinuousClock.now - statisticsStart
+            if elapsed >= .seconds(1) {
+                let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                renderedDraws = renderer.drawCount
+                drawsPerSecond = Int((Double(renderedDraws - previousDrawCount) / seconds).rounded())
+                previousDrawCount = renderedDraws
+                statisticsStart = .now
+                Task { [weak self] in
+                    let snapshot = await client.debugSnapshot()
+                    guard let self, self.client === client else { return }
+                    self.rfbDebugLine = snapshot
+                }
             }
+            #endif
 
         case .clipboardUpdated(let text):
             UIPasteboard.general.string = text

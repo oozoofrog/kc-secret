@@ -20,6 +20,14 @@ ln -sf ~/.local/bin/remote-sudo ~/.local/bin/kc-secret               # or: make 
 
 Secrets stored under `io.kc-secret.cli` or `dev.oozoofrog.kc-secret` (plus any `REMOTE_SUDO_SERVICE` / `FROLOTH_REMOTE_SERVICE` / `KC_SECRET_SERVICE` override) are read and migrated transparently by both binaries; no Keychain namespace is renamed.
 
+### Change the Mac display resolution from an iPhone or iPad
+
+1. Pair the devices in RemoteSudo. On the Mac, open **기기 및 원격 제어** and turn on **페어링한 기기에서 주 모니터 해상도 변경 허용**. This setting lasts until you turn it off or quit the app.
+2. On the paired device, open **화면 제어 → 화면 크기 → Mac 해상도 변경** and authenticate. Choose a supported mode. A lower, non-HiDPI mode can reduce the number of pixels sent over the network.
+3. Check the actual Mac screen and select **이 해상도 유지** within 30 seconds. Choose **이전 해상도로 복원** or let the timer expire to undo the change. If screen sharing disconnects during the change, wait for the Mac app to restore the original mode and reconnect.
+
+This changes the physical main display. For local zoom, use **전체 보기** or **화면 채우기** instead. The Mac listener uses TCP 49583 while enabled. Requests and replies are signed with paired device keys. Use a trusted network or Tailscale because the display metadata itself is not encrypted.
+
 ### Remote commands (`remote-sudo remote …`, also `kc-secret remote …`)
 
 ```sh

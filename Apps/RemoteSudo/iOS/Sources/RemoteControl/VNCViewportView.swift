@@ -71,7 +71,9 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil {
+        if let window {
+            mtkView.preferredFramesPerSecond = window.windowScene?.screen.maximumFramesPerSecond ?? 60
+            session.renderer.requestRender()
             becomeFirstResponder()
         }
     }
@@ -86,14 +88,10 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
     func syncFromSession() {
         if session.isSoftwareKeyboardVisible != allowSoftwareKeyboard {
             allowSoftwareKeyboard = session.isSoftwareKeyboardVisible
-            if allowSoftwareKeyboard {
+            if isFirstResponder {
+                reloadInputViews()
+            } else if window != nil {
                 becomeFirstResponder()
-            } else {
-                resignFirstResponder()
-                // Re-acquire hardware keyboard focus without software keyboard inputView.
-                DispatchQueue.main.async { [weak self] in
-                    self?.becomeFirstResponder()
-                }
             }
         }
         updateCursorOverlay()
@@ -195,10 +193,7 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         singleTap.numberOfTapsRequired = 1
         singleTap.numberOfTouchesRequired = 1
 
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        doubleTap.numberOfTouchesRequired = 1
-        singleTap.require(toFail: doubleTap)
+        // Deliver each tap immediately. macOS counts consecutive clicks.
 
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
         twoFingerTap.numberOfTapsRequired = 1
@@ -209,6 +204,7 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         oneFingerPan.maximumNumberOfTouches = 1
 
         let longPressDrag = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressDrag(_:)))
+        longPressDrag.delegate = self
         longPressDrag.minimumPressDuration = 0.32
         longPressDrag.allowableMovement = 14
 
@@ -221,12 +217,16 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         pinch.delegate = self
 
         addGestureRecognizer(singleTap)
-        addGestureRecognizer(doubleTap)
         addGestureRecognizer(twoFingerTap)
         addGestureRecognizer(oneFingerPan)
         addGestureRecognizer(longPressDrag)
         addGestureRecognizer(twoFingerPan)
         addGestureRecognizer(pinch)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Direct touch uses the pan recognizer even when the finger rests before dragging.
+        !(gestureRecognizer is UILongPressGestureRecognizer) || session.inputMode == .trackpad
     }
 
     func gestureRecognizer(
@@ -256,18 +256,6 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         updateCursorOverlay()
     }
 
-    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        switch session.inputMode {
-        case .trackpad:
-            session.click(button: .left, count: 2)
-        case .directTouch:
-            if let remote = session.renderer.transform.viewPointToRemotePixel(gesture.location(in: self)) {
-                session.click(button: .left, at: remote, count: 2)
-            }
-        }
-        updateCursorOverlay()
-    }
-
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
         switch session.inputMode {
         case .trackpad:
@@ -287,6 +275,9 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
         case .trackpad:
             switch gesture.state {
             case .began:
+                let delta = gesture.translation(in: self)
+                session.moveCursor(by: CGSize(width: delta.x, height: delta.y))
+                updateCursorOverlay()
                 lastPanPoint = location
             case .changed:
                 let dx = location.x - lastPanPoint.x
@@ -397,6 +388,7 @@ final class VNCInteractiveCanvasView: UIView, UIGestureRecognizerDelegate, UIKey
             let anchorDeltaX = pinchAnchorPoint.x - center.x
             let anchorDeltaY = pinchAnchorPoint.y - center.y
 
+            session.renderer.transform.fillsView = false
             session.renderer.transform.zoomScale = newZoom
             session.renderer.transform.panOffset = CGSize(
                 width: pinchBasePan.width * ratio - anchorDeltaX * (ratio - 1),

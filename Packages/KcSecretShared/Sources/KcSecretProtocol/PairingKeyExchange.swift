@@ -155,6 +155,7 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
     private let open: Opener
     private let handler: Handler
     private let maxConnections: Int
+    private let reusable: Bool
     private let connectionTimeout: TimeInterval
     private var listener: NWListener?
     private var connectionCount = 0
@@ -165,19 +166,21 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
     /// `connectionTimeout` must cover the handler, which may wait for the user.
     public init(
         maxConnections: Int = 8,
+        reusable: Bool = false,
         connectionTimeout: TimeInterval = 10,
         open: @escaping Opener,
         handler: @escaping Handler
     ) {
         self.maxConnections = maxConnections
+        self.reusable = reusable
         self.connectionTimeout = connectionTimeout
         self.open = open
         self.handler = handler
     }
 
-    /// Starts listening on an ephemeral port and returns it once the listener is ready.
-    public func start(timeout: TimeInterval = 5) async throws -> UInt16 {
-        let listener = try NWListener(using: .tcp, on: .any)
+    /// Returns the listening port once ready. Port zero requests an ephemeral port.
+    public func start(timeout: TimeInterval = 5, port: UInt16 = 0) async throws -> UInt16 {
+        let listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port) ?? .any)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
         return try await withCheckedThrowingContinuation { continuation in
@@ -216,6 +219,14 @@ public final class SealedFrameListener<Request: Sendable>: @unchecked Sendable {
     }
 
     private func accept(_ connection: NWConnection) {
+        // Persistent services limit simultaneous connections. One-shot exchanges
+        // retain their total attempt limit.
+        if reusable {
+            guard connectionCount < maxConnections else { connection.cancel(); return }
+            connection.stateUpdateHandler = { [weak self] state in
+                if case .cancelled = state { self?.connectionCount -= 1 }
+            }
+        }
         connectionCount += 1
         let peer = String(describing: connection.endpoint)
         guard !finished, connectionCount <= maxConnections else {
